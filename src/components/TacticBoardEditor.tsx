@@ -29,7 +29,10 @@ import {
 } from 'lucide-react';
 import type {
   CourtTemplate,
+  TacticBallState,
   TacticBoardData,
+  TacticKeyframe,
+  TacticKeyframeNodeState,
   TacticNode,
   TacticPath,
   TacticPathType,
@@ -37,6 +40,7 @@ import type {
 } from '../types/domain';
 import { buildTacticBoardPreset, TACTIC_PRESETS } from '../utils/tacticPresets';
 import {
+  buildInitialBalls,
   createKeyframeFromBoardOrPrevious,
   deleteTacticPath,
   distancePointToQuadraticBezier,
@@ -47,6 +51,7 @@ import {
   mirrorTacticBoardHorizontal,
   moveTacticPathOrder,
   renumberTacticPaths,
+  resolveKeyframeBalls,
   setTacticPathStepNumber
 } from '../utils/tacticBoardUtils';
 import {
@@ -104,9 +109,11 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
   const [parallelDrawMode, setParallelDrawMode] = useState(false);
   const [stepInputDraft, setStepInputDraft] = useState('1');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedBallId, setSelectedBallId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingBallId, setDraggingBallId] = useState<string | null>(null);
   const [draggingZoneId, setDraggingZoneId] = useState<string | null>(null);
   const [draggingControlPathId, setDraggingControlPathId] = useState<string | null>(null);
   const [rotatingNodeId, setRotatingNodeId] = useState<string | null>(null);
@@ -161,25 +168,68 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
   const prevKeyframe =
     editorMode === 'ANIMATION' && safeKeyframeIdx > 0 ? keyframes[safeKeyframeIdx - 1] : undefined;
 
+  const activeKeyframeBalls = activeKeyframe
+    ? resolveKeyframeBalls(activeKeyframe, value.nodes)
+    : [];
+  const activeFreeBalls = activeKeyframeBalls.filter(
+    (b) => !b.holderNodeId && typeof b.x === 'number' && typeof b.y === 'number'
+  );
+  const heldBallCountMap: Record<string, number> = {};
+  if (activeKeyframe) {
+    for (const ball of activeKeyframeBalls) {
+      if (ball.visible !== false && ball.holderNodeId) {
+        heldBallCountMap[ball.holderNodeId] = (heldBallCountMap[ball.holderNodeId] ?? 0) + 1;
+      }
+    }
+  } else {
+    for (const n of value.nodes) {
+      if (n.hasBall || (typeof n.ballCount === 'number' && n.ballCount > 0)) {
+        heldBallCountMap[n.id] = Math.max(n.ballCount ?? 0, n.hasBall ? 1 : 0);
+      }
+    }
+  }
+
   // Effective nodes for current mode (Sketch uses value.nodes, Animation uses activeKeyframe.nodeStates)
   const displayNodes: TacticNode[] = activeKeyframe
     ? value.nodes.map((n) => {
         const st = activeKeyframe.nodeStates[n.id];
-        if (!st) return n;
+        const hasBallInKf = Array.isArray(activeKeyframe.balls)
+          ? (heldBallCountMap[n.id] ?? 0) > 0
+          : st?.hasBall ?? n.hasBall;
+        if (!st) return { ...n, hasBall: hasBallInKf };
         return {
           ...n,
           x: st.x,
           y: st.y,
-          hasBall: st.hasBall ?? n.hasBall,
+          hasBall: hasBallInKf,
           rotation: st.rotation ?? n.rotation
         };
       })
     : value.nodes;
 
   const selectedNode = displayNodes.find((n) => n.id === selectedNodeId) ?? null;
+  const selectedBall = activeKeyframeBalls.find((b) => b.id === selectedBallId) ?? null;
   const selectedPath = value.paths.find((p) => p.id === selectedPathId) ?? null;
   const selectedZone = (value.zones ?? []).find((z) => z.id === selectedZoneId) ?? null;
   const numberingHasGaps = hasPathNumberingGaps(value.paths);
+
+  const knownBallIdSet = new Set<string>();
+  for (const b of buildInitialBalls(value.nodes)) knownBallIdSet.add(b.id);
+  for (const kf of keyframes) {
+    for (const b of kf.balls ?? []) knownBallIdSet.add(b.id);
+  }
+  for (const p of value.paths) {
+    if (p.ballId) knownBallIdSet.add(p.ballId);
+  }
+  const knownBallIds = Array.from(knownBallIdSet);
+
+  function getNextBallId(): string {
+    let n = 1;
+    while (knownBallIdSet.has(`ball-${n}`) || activeKeyframeBalls.some((b) => b.id === `ball-${n}`)) {
+      n++;
+    }
+    return `ball-${n}`;
+  }
 
   useEffect(() => {
     if (selectedPath) {
@@ -216,11 +266,15 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
 
       if (e.key === 'Escape') {
         setSelectedNodeId(null);
+        setSelectedBallId(null);
         setSelectedPathId(null);
         setSelectedZoneId(null);
         setActiveTool('SELECT_MOVE');
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedNodeId && editorMode === 'SKETCH') {
+        if (selectedBallId && editorMode === 'ANIMATION') {
+          e.preventDefault();
+          handleDeleteSelectedBall();
+        } else if (selectedNodeId && editorMode === 'SKETCH') {
           e.preventDefault();
           handleDeleteSelectedNode();
         } else if (selectedPathId && editorMode === 'SKETCH') {
@@ -411,10 +465,34 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
         }
       }
 
+      if (editorMode === 'ANIMATION' && activeFreeBalls.length > 0) {
+        let hitBall: TacticBallState | undefined;
+        let bestBallDist = 0.045;
+        for (const ball of activeFreeBalls) {
+          if (typeof ball.x !== 'number' || typeof ball.y !== 'number') continue;
+          const dist = Math.hypot(ball.x - coords.x, ball.y - coords.y);
+          if (dist <= bestBallDist) {
+            bestBallDist = dist;
+            hitBall = ball;
+          }
+        }
+        if (hitBall) {
+          pushHistorySnapshot();
+          setSelectedBallId(hitBall.id);
+          setSelectedNodeId(null);
+          setSelectedPathId(null);
+          setSelectedZoneId(null);
+          setDraggingBallId(hitBall.id);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+
       const hitNode = findNearestSnapNode(coords.x, coords.y, 0.055);
       if (hitNode) {
         pushHistorySnapshot();
         setSelectedNodeId(hitNode.id);
+        setSelectedBallId(null);
         setSelectedPathId(null);
         setSelectedZoneId(null);
         setDraggingNodeId(hitNode.id);
@@ -423,11 +501,13 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
         const hitPath = findNearestPath(coords.x, coords.y, 0.045);
         if (hitPath) {
           setSelectedNodeId(null);
+          setSelectedBallId(null);
           setSelectedPathId(hitPath.id);
           setSelectedZoneId(null);
         } else {
           const hitZone = findNearestZone(coords.x, coords.y);
           setSelectedNodeId(null);
+          setSelectedBallId(null);
           setSelectedPathId(null);
           setSelectedZoneId(hitZone ? hitZone.id : null);
           if (hitZone) {
@@ -438,6 +518,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
         }
       } else {
         setSelectedNodeId(null);
+        setSelectedBallId(null);
         setSelectedPathId(null);
         setSelectedZoneId(null);
       }
@@ -449,6 +530,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
       if (hitNode && isRotatableNode(hitNode)) {
         pushHistorySnapshot();
         setSelectedNodeId(hitNode.id);
+        setSelectedBallId(null);
         setSelectedPathId(null);
         setSelectedZoneId(null);
         setRotatingNodeId(hitNode.id);
@@ -630,7 +712,164 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
     );
   }
 
+  function updateActiveKeyframeBalls(nextBalls: TacticBallState[], recordHistory = true) {
+    if (!activeKeyframe) return;
+    const visibleBalls = nextBalls.filter((b) => b.visible !== false);
+    const nextNodeStates: Record<string, TacticKeyframeNodeState> = {};
+    for (const node of value.nodes) {
+      const prevNs = activeKeyframe.nodeStates[node.id] ?? {
+        x: node.x,
+        y: node.y,
+        hasBall: false,
+        rotation: node.rotation,
+        visible: true
+      };
+      nextNodeStates[node.id] = {
+        ...prevNs,
+        hasBall: visibleBalls.some((b) => b.holderNodeId === node.id)
+      };
+    }
+    for (const [nodeId, ns] of Object.entries(activeKeyframe.nodeStates)) {
+      if (!nextNodeStates[nodeId]) {
+        nextNodeStates[nodeId] = {
+          ...ns,
+          hasBall: visibleBalls.some((b) => b.holderNodeId === nodeId)
+        };
+      }
+    }
+
+    let ballPosition: TacticKeyframe['ballPosition'];
+    if (visibleBalls.length === 1) {
+      const only = visibleBalls[0];
+      if (only.holderNodeId) {
+        ballPosition = { holderNodeId: only.holderNodeId };
+      } else if (typeof only.x === 'number' && typeof only.y === 'number') {
+        ballPosition = { x: only.x, y: only.y };
+      }
+    }
+
+    const nextKeyframes = keyframes.map((kf, idx) =>
+      idx === safeKeyframeIdx
+        ? {
+            ...kf,
+            nodeStates: nextNodeStates,
+            balls: nextBalls,
+            ballPosition
+          }
+        : kf
+    );
+
+    commitChange(
+      {
+        ...value,
+        version: Math.max(value.version, 2),
+        keyframes: nextKeyframes
+      },
+      recordHistory
+    );
+  }
+
+  function handleToggleBallInActiveKeyframe(nodeId: string, currentlyHasBall: boolean) {
+    if (!activeKeyframe) return;
+    if (!Array.isArray(activeKeyframe.balls)) {
+      updateActiveKeyframeNodeState(nodeId, { hasBall: !currentlyHasBall });
+      return;
+    }
+
+    if (currentlyHasBall) {
+      const nextBalls = activeKeyframeBalls.filter((b) => b.holderNodeId !== nodeId);
+      updateActiveKeyframeBalls(nextBalls, true);
+      return;
+    }
+
+    // Reuse an unattached ball ID from the previous keyframe if possible so manual passes interpolate smoothly
+    const prevBalls = prevKeyframe ? resolveKeyframeBalls(prevKeyframe, value.nodes) : [];
+    const currentIds = new Set(activeKeyframeBalls.map((b) => b.id));
+    const reusablePrevBall = prevBalls.find(
+      (b) => b.visible !== false && !currentIds.has(b.id)
+    );
+    const id = reusablePrevBall?.id ?? getNextBallId();
+    const nextBalls: TacticBallState[] = [
+      ...activeKeyframeBalls,
+      {
+        id,
+        holderNodeId: nodeId,
+        visible: true,
+        ...(reusablePrevBall?.color ? { color: reusablePrevBall.color } : {}),
+        ...(reusablePrevBall?.label ? { label: reusablePrevBall.label } : {})
+      }
+    ];
+    updateActiveKeyframeBalls(nextBalls, true);
+  }
+
+  function handleAddFreeBall() {
+    if (!activeKeyframe) return;
+    const id = getNextBallId();
+    const ballNumber = id.replace(/^ball-/, '');
+    const nextBalls: TacticBallState[] = [
+      ...activeKeyframeBalls,
+      {
+        id,
+        x: 0.5,
+        y: 0.5,
+        visible: true,
+        color: '#f59e0b',
+        label: activeKeyframeBalls.length > 0 ? ballNumber : undefined
+      }
+    ];
+    updateActiveKeyframeBalls(nextBalls, true);
+    setSelectedBallId(id);
+    setSelectedNodeId(null);
+    setSelectedPathId(null);
+    setSelectedZoneId(null);
+    setActiveTool('SELECT_MOVE');
+  }
+
+  function handleUpdateSelectedBall(patch: Partial<TacticBallState>) {
+    if (!selectedBallId || !activeKeyframe) return;
+    const nextBalls = activeKeyframeBalls.map((b) => {
+      if (b.id !== selectedBallId) return b;
+      const merged: TacticBallState = { ...b, ...patch };
+      if ('holderNodeId' in patch) {
+        if (patch.holderNodeId) {
+          merged.x = undefined;
+          merged.y = undefined;
+        } else {
+          const prevHolder = b.holderNodeId
+            ? displayNodes.find((n) => n.id === b.holderNodeId)
+            : undefined;
+          merged.x = merged.x ?? prevHolder?.x ?? 0.5;
+          merged.y = merged.y ?? prevHolder?.y ?? 0.5;
+        }
+      }
+      return merged;
+    });
+    updateActiveKeyframeBalls(nextBalls, true);
+    if (patch.holderNodeId) {
+      setSelectedBallId(null);
+      setSelectedNodeId(patch.holderNodeId);
+    }
+  }
+
+  function handleDeleteSelectedBall() {
+    if (!selectedBallId || !activeKeyframe) return;
+    const nextBalls = activeKeyframeBalls.filter((b) => b.id !== selectedBallId);
+    updateActiveKeyframeBalls(nextBalls, true);
+    setSelectedBallId(null);
+  }
+
   function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (draggingBallId && activeKeyframe) {
+      const coords = getNormalizedCoords(e);
+      const nextBalls = activeKeyframeBalls.map((b) =>
+        b.id === draggingBallId
+          ? { ...b, holderNodeId: undefined, x: coords.x, y: coords.y }
+          : b
+      );
+      updateActiveKeyframeBalls(nextBalls, false);
+      return;
+    }
+
     if (draggingControlPathId) {
       const coords = getNormalizedCoords(e);
       onChange({
@@ -724,6 +963,11 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
   }
 
   function handlePointerUp(e: React.PointerEvent<SVGSVGElement>) {
+    if (draggingBallId) {
+      setDraggingBallId(null);
+      return;
+    }
+
     if (draggingControlPathId) {
       setDraggingControlPathId(null);
       return;
@@ -819,6 +1063,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
     const presetData = buildTacticBoardPreset(presetId, template);
     commitChange(presetData);
     setSelectedNodeId(null);
+    setSelectedBallId(null);
     setSelectedPathId(null);
     setSelectedZoneId(null);
     setActiveKeyframeIdx(0);
@@ -827,12 +1072,12 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
   function handleUpdateSelectedNode(patch: Partial<TacticNode>) {
     if (!selectedNodeId) return;
     if (activeKeyframe) {
-      updateActiveKeyframeNodeState(selectedNodeId, {
-        x: patch.x,
-        y: patch.y,
-        hasBall: patch.hasBall,
-        rotation: patch.rotation
-      });
+      const kfPatch: Partial<TacticKeyframeNodeState> = {};
+      if (patch.x !== undefined) kfPatch.x = patch.x;
+      if (patch.y !== undefined) kfPatch.y = patch.y;
+      if (patch.hasBall !== undefined) kfPatch.hasBall = patch.hasBall;
+      if (patch.rotation !== undefined) kfPatch.rotation = patch.rotation;
+      updateActiveKeyframeNodeState(selectedNodeId, kfPatch);
       return;
     }
     commitChange({
@@ -942,6 +1187,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
     setEditorMode('ANIMATION');
     setActiveKeyframeIdx(0);
     setSelectedNodeId(null);
+    setSelectedBallId(null);
     setSelectedPathId(null);
     setSelectedZoneId(null);
   }
@@ -1037,6 +1283,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
       keyframes: undefined
     });
     setSelectedNodeId(null);
+    setSelectedBallId(null);
     setSelectedPathId(null);
     setSelectedZoneId(null);
     setActiveKeyframeIdx(0);
@@ -1054,6 +1301,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               onClick={() => {
                 setEditorMode('SKETCH');
                 setShowAnimPreview(false);
+                setSelectedBallId(null);
               }}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition ${
                 editorMode === 'SKETCH'
@@ -1069,6 +1317,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               onClick={() => {
                 setEditorMode('ANIMATION');
                 setActiveTool('SELECT_MOVE');
+                setSelectedBallId(null);
                 setSelectedPathId(null);
                 setSelectedZoneId(null);
                 if (!value.keyframes || value.keyframes.length === 0) {
@@ -1422,6 +1671,15 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               </button>
               <button
                 type="button"
+                onClick={handleAddFreeBall}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-950/40 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/50"
+                title="Freien Ball in der aktuellen Szene platzieren"
+              >
+                <CircleDot className="h-3.5 w-3.5" />
+                + Freier Ball
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowAnimPreview((p) => !p)}
                 className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold ${
                   showAnimPreview
@@ -1477,6 +1735,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
                     onClick={() => {
                       setShowAnimPreview(false);
                       setActiveKeyframeIdx(idx);
+                      setSelectedBallId(null);
                     }}
                     className="text-left font-semibold"
                   >
@@ -1933,7 +2192,11 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
             return (
               <g key={node.id} opacity={isHiddenInKeyframe ? 0.25 : 1}>
                 <g transform={`translate(${cx}, ${cy})`}>
-                  <TacticPlayerGlyph node={node} isSelected={isSelected} />
+                  <TacticPlayerGlyph
+                    node={node}
+                    isSelected={isSelected}
+                    ballCount={heldBallCountMap[node.id] ?? 0}
+                  />
                 </g>
                 {handleCoords && (
                   <g className="cursor-grab">
@@ -1959,6 +2222,50 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               </g>
             );
           })}
+
+          {/* Freie Bälle im Animations-Modus */}
+          {editorMode === 'ANIMATION' &&
+            activeFreeBalls.map((ball) => {
+              const bx = (ball.x ?? 0.5) * width;
+              const by = (ball.y ?? 0.5) * height;
+              const isSelBall = ball.id === selectedBallId;
+              const isHiddenBall = ball.visible === false;
+              return (
+                <g
+                  key={ball.id}
+                  transform={`translate(${bx}, ${by})`}
+                  opacity={isHiddenBall ? 0.3 : 1}
+                  className="cursor-grab"
+                >
+                  {isSelBall && (
+                    <circle
+                      r="12"
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2"
+                      strokeDasharray="3 2"
+                    />
+                  )}
+                  <circle
+                    r="7.5"
+                    fill={ball.color ?? '#f59e0b'}
+                    stroke="#0f172a"
+                    strokeWidth="2"
+                  />
+                  {ball.label && (
+                    <text
+                      textAnchor="middle"
+                      dy="3"
+                      fontSize="8"
+                      fontWeight="bold"
+                      fill="#0f172a"
+                    >
+                      {ball.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
         </svg>
       </div>
       )}
@@ -1982,11 +2289,26 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               </div>
             )}
 
-            {(selectedNode.type === 'OFFENSE_PLAYER' || selectedNode.type === 'COACH_FEEDER') && (
+            {(selectedNode.type === 'OFFENSE_PLAYER' ||
+              selectedNode.type === 'DEFENSE_PLAYER' ||
+              selectedNode.type === 'GOALKEEPER' ||
+              selectedNode.type === 'COACH_FEEDER') && (
               <>
                 <button
                   type="button"
-                  onClick={() => handleUpdateSelectedNode({ hasBall: !selectedNode.hasBall })}
+                  onClick={() => {
+                    if (activeKeyframe) {
+                      handleToggleBallInActiveKeyframe(
+                        selectedNode.id,
+                        Boolean(selectedNode.hasBall)
+                      );
+                    } else {
+                      handleUpdateSelectedNode({
+                        hasBall: !selectedNode.hasBall,
+                        ballCount: !selectedNode.hasBall ? selectedNode.ballCount : undefined
+                      });
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold ${
                     selectedNode.hasBall
                       ? 'bg-amber-500 text-slate-950'
@@ -1997,41 +2319,67 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
                   {selectedNode.hasBall ? 'Hat Ball ✓' : 'Ball geben'}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateSelectedNode({
-                      isQueue: !selectedNode.isQueue,
-                      queueCount: selectedNode.queueCount ?? 3
-                    })
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold ${
-                    selectedNode.isQueue
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-slate-800 text-slate-300'
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  {selectedNode.isQueue ? 'Anstellreihe (( )) ✓' : 'Als Anstellreihe'}
-                </button>
-
-                {selectedNode.isQueue && (
+                {editorMode === 'SKETCH' && selectedNode.hasBall && (
                   <div className="flex items-center gap-1">
-                    <span className="text-slate-300">Spieler:</span>
+                    <span className="text-slate-300">Bälle:</span>
                     <select
-                      value={selectedNode.queueCount ?? 3}
-                      onChange={(e) =>
-                        handleUpdateSelectedNode({ queueCount: Number(e.target.value) })
-                      }
+                      value={selectedNode.ballCount ?? 1}
+                      onChange={(e) => {
+                        const cnt = Number(e.target.value);
+                        handleUpdateSelectedNode({ ballCount: cnt > 1 ? cnt : undefined });
+                      }}
                       className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-white"
+                      title="Ball-Vorrat für Nachwurf-Übungen"
                     >
-                      {[2, 3, 4, 5, 6].map((cnt) => (
+                      {[1, 2, 3, 4].map((cnt) => (
                         <option key={cnt} value={cnt}>
-                          x{cnt}
+                          {cnt}
                         </option>
                       ))}
                     </select>
                   </div>
+                )}
+
+                {(selectedNode.type === 'OFFENSE_PLAYER' ||
+                  selectedNode.type === 'COACH_FEEDER') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateSelectedNode({
+                          isQueue: !selectedNode.isQueue,
+                          queueCount: selectedNode.queueCount ?? 3
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold ${
+                        selectedNode.isQueue
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      {selectedNode.isQueue ? 'Anstellreihe (( )) ✓' : 'Als Anstellreihe'}
+                    </button>
+
+                    {selectedNode.isQueue && (
+                      <div className="flex items-center gap-1">
+                        <span className="text-slate-300">Spieler:</span>
+                        <select
+                          value={selectedNode.queueCount ?? 3}
+                          onChange={(e) =>
+                            handleUpdateSelectedNode({ queueCount: Number(e.target.value) })
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-white"
+                        >
+                          {[2, 3, 4, 5, 6].map((cnt) => (
+                            <option key={cnt} value={cnt}>
+                              x{cnt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -2122,6 +2470,104 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               Element löschen
             </button>
           )}
+        </div>
+      ) : selectedBall ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-amber-300">Freier Ball ({selectedBall.id}):</span>
+            <div className="flex items-center gap-1.5">
+              <label className="text-slate-300">Label:</label>
+              <input
+                type="text"
+                maxLength={2}
+                value={selectedBall.label ?? ''}
+                onChange={(e) =>
+                  handleUpdateSelectedBall({ label: e.target.value || undefined })
+                }
+                placeholder="1"
+                className="w-12 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-center font-bold text-white"
+              />
+            </div>
+            <div className="flex items-center gap-1">
+              {[
+                { hex: '#f59e0b', title: 'Standard (Bernstein)' },
+                { hex: '#fb923c', title: 'Orange' },
+                { hex: '#fde047', title: 'Gelb' },
+                { hex: '#38bdf8', title: 'Hellblau' }
+              ].map((c) => (
+                <button
+                  key={c.hex}
+                  type="button"
+                  onClick={() => handleUpdateSelectedBall({ color: c.hex })}
+                  className={`h-6 w-6 rounded-full border-2 ${
+                    (selectedBall.color ?? '#f59e0b') === c.hex
+                      ? 'border-white'
+                      : 'border-slate-700'
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                  title={c.title}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label className="text-slate-300">Besitzer:</label>
+              <select
+                value={selectedBall.holderNodeId ?? ''}
+                onChange={(e) =>
+                  handleUpdateSelectedBall({
+                    holderNodeId: e.target.value || undefined
+                  })
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+              >
+                <option value="">Frei im Feld</option>
+                {displayNodes
+                  .filter(
+                    (n) =>
+                      n.type === 'OFFENSE_PLAYER' ||
+                      n.type === 'DEFENSE_PLAYER' ||
+                      n.type === 'GOALKEEPER' ||
+                      n.type === 'COACH_FEEDER'
+                  )
+                  .map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label || n.id}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSelectedBall({ visible: selectedBall.visible === false })
+              }
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold ${
+                selectedBall.visible !== false
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {selectedBall.visible !== false ? (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  Sichtbar
+                </>
+              ) : (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  Ausgeblendet
+                </>
+              )}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={handleDeleteSelectedBall}
+            className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-500"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Ball löschen
+          </button>
         </div>
       ) : selectedPath ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-950/30 px-4 py-2.5 text-xs">
@@ -2231,6 +2677,28 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
                 ))}
               </select>
             </div>
+
+            {(selectedPath.type === 'PASS_PATH' || selectedPath.type === 'SHOT_PATH') &&
+              knownBallIds.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <label className="text-slate-300">Ball:</label>
+                  <select
+                    value={selectedPath.ballId ?? ''}
+                    onChange={(e) =>
+                      handleUpdateSelectedPath({ ballId: e.target.value || undefined })
+                    }
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-white"
+                    title="Diesem Pass-/Wurfweg eine bestimmte Ball-ID zuordnen"
+                  >
+                    <option value="">Auto</option>
+                    {knownBallIds.map((bId) => (
+                      <option key={bId} value={bId}>
+                        {bId.startsWith('ball-') ? `Ball ${bId.slice(5)}` : bId}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
             {selectedPath.points.length === 2 && (
               <button

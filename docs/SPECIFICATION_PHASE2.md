@@ -104,6 +104,11 @@ export interface TacticBoardAnimationSettings {
 10. **Verbesserte Spieler-Glyphen & Blickrichtung ([TacticPlayerGlyph.tsx](../src/components/TacticPlayerGlyph.tsx)):**
     * **Schwarze Blickrichtung:** Sowohl beim Angreifer-Dreieck als auch beim Abwehr-Kreis wird die Blickrichtungs-Spitze bzw. das Blickrichtungs-Segment **schwarz ausgefüllt** (`#0f172a` / `#000000`) statt hellblau/hellrot, um maximalen Kontrast auf allen Spielfeldfarben zu erzielen.
     * **Größeres Segment bei Abwehrspielern:** Das Kreissegment der Blickrichtung beim Defensiv-Symbol wird deutlich vergrößert (größerer Öffnungswinkel / tieferer Anschnitt bis ca. `y = -7` bei `r = 16`), damit die Ausrichtung der Abwehrspieler auch auf Smartphones und in der Hallen-Vorschau sofort erkennbar bleibt.
+11. **Erweitertes Multi-Ball-System (Parallele & sequentielle Pässe, freie Bälle & Nachwurf-Ketten):**
+    * **ID-basiertes Datenmodell (`TacticBallState` & `ballId`):** `TacticKeyframe.balls?: TacticBallState[]` (`id`, `holderNodeId?`, `x?`, `y?`, `visible?`, `color?`, `label?`), `TacticPath.ballId` und `TacticNode.ballCount` (abwärtskompatibel zu `hasBall` und `ballPosition`).
+    * **Alle Spieler-Rollen & Ball-Vorrat:** „Ball geben“ im Knoten-Inspektor für Angreifer, Abwehr (`DEFENSE_PLAYER`), Torwart (`GOALKEEPER`) und Trainer (`COACH_FEEDER`) inkl. Ball-Vorrat (`ballCount` `1–4`) für Nachwurf-Übungen.
+    * **Auto-Animation, Interpolation & Editor:** `generateKeyframesFromPaths` und `interpolateTacticBoardAtTime` ([tacticBoardUtils.ts](../src/utils/tacticBoardUtils.ts)) verfolgen parallele/sequentielle Pässe, mehrere freie Bälle (z. B. parallele Würfe), gebogene Bezier-Kurven, `visible: false` sowie horizontales Spiegeln. Im Animationsmodus lassen sich freie Bälle per Klick hinzufügen, verschieben, einfärben, beschriften, zuweisen und ausblenden.
+    * **Vorschau, Export & KI-Import:** [TacticPlayerGlyph.tsx](../src/components/TacticPlayerGlyph.tsx), [TacticBoardPreview.tsx](../src/components/TacticBoardPreview.tsx), [FullScreenChalkboardModal.tsx](../src/components/FullScreenChalkboardModal.tsx), [tacticBoardExport.ts](../src/utils/tacticBoardExport.ts) und [aiExerciseImport.ts](../src/utils/aiExerciseImport.ts) unterstützen `balls[]`, `ballCount`, `ballId`, Farben und Ball-Nummern vollständig.
 
 ---
 
@@ -157,8 +162,8 @@ export interface TacticBoardAnimationSettings {
 
 ---
 
-## 6. Vorgemerkte Erweiterung (Backlog, noch nicht umgesetzt)
+## 6. Abgeschlossene Nachträge zu Phase 2
 
-* **Mehrere Bälle im Taktikboard (gleichzeitig oder sequentiell):**
-  * **Anforderung:** Im Taktikboard-Editor und in der Animation sollen mehrere Bälle (z. B. Ball 1 bei `RL`, Ball 2 bei `RR` oder bei einem Trainer/Ballwagen) gleichzeitig oder zeitversetzt/sequentiell geführt und gepasst werden können (z. B. Parallel-Passübungen, Gegenstoß-Wellen mit zwei Bällen, Nachwurf-Übungen).
-  * **Technischer Ansatz:** Erweiterung von `TacticKeyframe` um `balls?: Array<{ id: string; holderNodeId?: string; x?: number; y?: number; visible?: boolean }>` (abwärtskompatibel zu `ballPosition`), Multi-Ball-Interpolation in `interpolateTacticBoardAtTime` sowie Zuordnung von `PASS_PATH` / `SHOT_PATH` zu einer Ball-ID.
+* **Erweitertes Multi-Ball-System im Taktikboard (`Umgesetzt`, siehe Modul 1, Punkt 11):**
+  * ID-basiertes `balls[]`-Datenmodell (`TacticBallState`), `TacticPath.ballId` und `TacticNode.ballCount` abwärtskompatibel in [domain.ts](../src/types/domain.ts) und [tacticBoardUtils.ts](../src/utils/tacticBoardUtils.ts) umgesetzt.
+  * Unterstützung beliebig vieler freier Bälle, Nachwurf-Ketten (`ballCount`), Ballbesitz für alle Spieler-Rollen (`OFFENSE_PLAYER`, `DEFENSE_PLAYER`, `GOALKEEPER`, `COACH_FEEDER`), Editor-UI für freie Bälle & Ball-IDs sowie KI-Import und horizontales Spiegeln.

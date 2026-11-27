@@ -5,6 +5,7 @@ import type {
   HandballFocusTag,
   MaterialItem,
   MaterialType,
+  TacticBallState,
   TacticBoardAnimationSettings,
   TacticBoardData,
   TacticKeyframe,
@@ -42,7 +43,7 @@ Antworte AUSSCHLIESSLICH mit validem JSON (entweder ein einzelnes Objekt oder ei
 - Bei GOAL_SECTOR_ZOOM (Torraum-Zoom): Tor oben (0.50, 0.05), TW (0.50, 0.14..0.20), 6m-Scheitel y: 0.414, 7m y: 0.486, 9m-Scheitel y: 0.636.
 - Bei FREE_SPACE (Freifläche ohne Tore): für Koordinationsleitern, Staffeln, Wandwürfe, Partnerübungen und Cool-Down.
 - Wenn auf einer Position im Training eine Warteschlange/Anstellreihe steht, setze "isQueue": true und "queueCount": 3.
-- Optional (v2): "zones" für Ziel-/Sperrzonen ({ id, shape: "RECT"|"ELLIPSE", x, y, width, height, color, opacity, label }), "controlPoint": { "x": 0.35, "y": 0.42 } auf Pfaden für Bogenläufe, sowie "keyframes" für explizite Animations-Szenen.
+- Optional (v2): "zones" für Ziel-/Sperrzonen ({ id, shape: "RECT"|"ELLIPSE", x, y, width, height, color, opacity, label }), "controlPoint": { "x": 0.35, "y": 0.42 } auf Pfaden für Bogenläufe, sowie "keyframes" für explizite Animations-Szenen. Für Multi-Ball-Übungen optional "ballCount" (Ball-Vorrat am Trainer/Spieler), "ballId" auf Pass-/Wurfpfaden und "balls": [{ id, holderNodeId?, x?, y?, visible?, color?, label? }] in Keyframes.
 
 ### Erlaubte Enum-Werte:
 - phases: ["WARMUP", "SMALL_GAME", "GOALKEEPER_WARMUP", "GROUND_EXERCISE", "GROUND_GAME", "TARGET_GAME", "ATHLETICS_COORDINATION", "COOL_DOWN"]
@@ -120,6 +121,10 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
   const rawNodes = Array.isArray(obj.nodes) ? obj.nodes : [];
   const nodes: TacticNode[] = rawNodes.map((n, idx) => {
     const item = (n ?? {}) as Record<string, unknown>;
+    const rawBallCount =
+      typeof item.ballCount === 'number' && item.ballCount > 1
+        ? Math.min(10, Math.round(item.ballCount))
+        : undefined;
     return {
       id: typeof item.id === 'string' && item.id ? item.id : `node-${idx + 1}`,
       type: (typeof item.type === 'string' ? item.type : 'OFFENSE_PLAYER') as TacticNode['type'],
@@ -127,7 +132,8 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
       x: clampCoord(item.x, 0.5),
       y: clampCoord(item.y, 0.5),
       color: typeof item.color === 'string' ? item.color : undefined,
-      hasBall: Boolean(item.hasBall),
+      hasBall: Boolean(item.hasBall || rawBallCount),
+      ...(rawBallCount ? { ballCount: rawBallCount } : {}),
       rotation: typeof item.rotation === 'number' ? item.rotation : undefined,
       isQueue: Boolean(item.isQueue),
       queueCount: typeof item.queueCount === 'number' ? item.queueCount : undefined
@@ -160,6 +166,9 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
         id: typeof item.id === 'string' && item.id ? item.id : `path-${idx + 1}`,
         type: (typeof item.type === 'string' ? item.type : 'RUN_PATH') as TacticPath['type'],
         stepNumber: typeof item.stepNumber === 'number' ? item.stepNumber : idx + 1,
+        ...(typeof item.ballId === 'string' && item.ballId.trim()
+          ? { ballId: item.ballId.trim() }
+          : {}),
         fromNodeId: typeof item.fromNodeId === 'string' ? item.fromNodeId : undefined,
         fromWaypointId: typeof item.fromWaypointId === 'string' ? item.fromWaypointId : undefined,
         toNodeId: typeof item.toNodeId === 'string' ? item.toNodeId : undefined,
@@ -210,6 +219,23 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
       item.ballPosition && typeof item.ballPosition === 'object'
         ? (item.ballPosition as Record<string, unknown>)
         : undefined;
+    const balls: TacticBallState[] | undefined = Array.isArray(item.balls)
+      ? item.balls
+          .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+          .map((b, bIdx) => ({
+            id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `ball-${bIdx + 1}`,
+            holderNodeId:
+              typeof b.holderNodeId === 'string' && b.holderNodeId.trim()
+                ? b.holderNodeId.trim()
+                : undefined,
+            x: typeof b.x === 'number' ? clampCoord(b.x, 0.5) : undefined,
+            y: typeof b.y === 'number' ? clampCoord(b.y, 0.5) : undefined,
+            visible: typeof b.visible === 'boolean' ? b.visible : true,
+            color: typeof b.color === 'string' && b.color.trim() ? b.color.trim() : undefined,
+            label:
+              typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 2) : undefined
+          }))
+      : undefined;
     return {
       id: typeof item.id === 'string' && item.id ? item.id : `kf-${idx}`,
       index: typeof item.index === 'number' ? item.index : idx,
@@ -220,6 +246,7 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
       activePathIds: Array.isArray(item.activePathIds)
         ? item.activePathIds.filter((id): id is string => typeof id === 'string')
         : undefined,
+      ...(balls ? { balls } : {}),
       ballPosition: rawBall
         ? {
             holderNodeId:
@@ -234,7 +261,8 @@ function normalizeTacticBoard(rawBoard: unknown): TacticBoardData | undefined {
   const hasV2Features =
     zones.length > 0 ||
     keyframes.length > 0 ||
-    paths.some((p) => Boolean(p.controlPoint));
+    paths.some((p) => Boolean(p.controlPoint) || Boolean(p.ballId)) ||
+    keyframes.some((kf) => Boolean(kf.balls && kf.balls.length > 0));
 
   const animationSettings =
     obj.animationSettings && typeof obj.animationSettings === 'object'

@@ -5,6 +5,7 @@ interface TacticPlayerGlyphProps {
   isSelected?: boolean;
   scale?: number;
   opacity?: number;
+  ballCount?: number;
 }
 
 export function getDefaultNodeRotation(node: TacticNode): number {
@@ -22,7 +23,8 @@ export function TacticPlayerGlyph({
   node,
   isSelected = false,
   scale = 1,
-  opacity = 1
+  opacity = 1,
+  ballCount
 }: TacticPlayerGlyphProps) {
   const isOffense = node.type === 'OFFENSE_PLAYER';
   const isDefense = node.type === 'DEFENSE_PLAYER';
@@ -30,6 +32,12 @@ export function TacticPlayerGlyph({
   const isCoach = node.type === 'COACH_FEEDER';
 
   const rotation = getDefaultNodeRotation(node);
+  const effectiveBallCount =
+    typeof ballCount === 'number'
+      ? ballCount
+      : node.hasBall
+        ? Math.max(1, node.ballCount ?? 1)
+        : 0;
   const fill =
     node.color ??
     (isDefense
@@ -132,15 +140,29 @@ export function TacticPlayerGlyph({
         {node.label ?? (isCoach ? 'T' : '')}
       </text>
 
-      {node.hasBall && (
-        <circle
-          cx="14"
-          cy="-12"
-          r="5.5"
-          fill="#f59e0b"
-          stroke="#0f172a"
-          strokeWidth="1.5"
-        />
+      {effectiveBallCount > 0 && (
+        <g>
+          <circle
+            cx="14"
+            cy="-12"
+            r="5.5"
+            fill="#f59e0b"
+            stroke="#0f172a"
+            strokeWidth="1.5"
+          />
+          {effectiveBallCount > 1 && (
+            <text
+              x="14"
+              y="-9.5"
+              textAnchor="middle"
+              fontSize="7.5"
+              fontWeight="bold"
+              fill="#0f172a"
+            >
+              {effectiveBallCount}
+            </text>
+          )}
+        </g>
       )}
 
       {node.isQueue && node.queueCount && (

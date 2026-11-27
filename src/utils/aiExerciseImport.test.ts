@@ -102,4 +102,61 @@ describe('aiExerciseImport & tacticPresets', () => {
     expect(board?.paths[0].controlPoint).toEqual({ x: 0.22, y: 0.32 });
     expect(board?.keyframes?.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('normalizes multi-ball fields (ballCount, path.ballId, keyframe.balls) and upgrades to v2', () => {
+    const raw = JSON.stringify({
+      title: 'Nachwurf mit zwei Bällen',
+      tactic_board_data: {
+        nodes: [
+          { id: 'coach', type: 'COACH_FEEDER', label: 'T', x: 0.5, y: 0.7, ballCount: 2 },
+          { id: 'rl', type: 'OFFENSE_PLAYER', label: 'RL', x: 0.25, y: 0.45 },
+          { id: 'rr', type: 'OFFENSE_PLAYER', label: 'RR', x: 0.75, y: 0.45 }
+        ],
+        paths: [
+          {
+            id: 'p1',
+            type: 'PASS_PATH',
+            stepNumber: 1,
+            ballId: 'ball-1',
+            fromNodeId: 'coach',
+            toNodeId: 'rl',
+            points: [{ x: 0.5, y: 0.7 }, { x: 0.25, y: 0.45 }]
+          }
+        ],
+        keyframes: [
+          {
+            id: 'kf-0',
+            index: 0,
+            durationMs: 900,
+            nodeStates: {
+              coach: { x: 0.5, y: 0.7, hasBall: true },
+              rl: { x: 0.25, y: 0.45, hasBall: false },
+              rr: { x: 0.75, y: 0.45, hasBall: false }
+            },
+            balls: [
+              { id: 'ball-1', holderNodeId: 'coach', label: '1' },
+              { id: 'ball-2', x: 0.99, y: 0.01, color: '#38bdf8', label: '234', visible: true }
+            ]
+          }
+        ]
+      }
+    });
+
+    const result = parseAndNormalizeAiExerciseJson(raw, 'club-1', 'CLUB');
+    const board = result[0].tactic_board_data;
+    expect(board?.version).toBe(2);
+    expect(board?.nodes[0].hasBall).toBe(true);
+    expect(board?.nodes[0].ballCount).toBe(2);
+    expect(board?.paths[0].ballId).toBe('ball-1');
+    expect(board?.keyframes?.[0].balls).toHaveLength(2);
+    expect(board?.keyframes?.[0].balls?.[1]).toEqual({
+      id: 'ball-2',
+      holderNodeId: undefined,
+      x: 0.96,
+      y: 0.04,
+      visible: true,
+      color: '#38bdf8',
+      label: '23'
+    });
+  });
 });

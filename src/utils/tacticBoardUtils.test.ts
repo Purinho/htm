@@ -10,6 +10,7 @@ import {
   mirrorTacticBoardHorizontal,
   moveTacticPathOrder,
   renumberTacticPaths,
+  resolveKeyframeBalls,
   setTacticPathStepNumber
 } from './tacticBoardUtils';
 import type { TacticBoardData, TacticPath } from '../types/domain';
@@ -274,5 +275,265 @@ describe('tacticBoardUtils', () => {
     expect(step2Mid.freeBallPositions[0].x).toBeCloseTo(0.27, 3);
     expect(step2Mid.freeBallPositions[1].x).toBeCloseTo(0.52, 3);
     expect(step2Mid.nodes.find((n) => n.id === 'idle')?.hasBall).toBe(true);
+  });
+
+  it('tracks ID-based crossing balls in manual keyframes without activePathIds', () => {
+    const board: TacticBoardData = {
+      version: 2,
+      courtTemplate: 'FREE_SPACE',
+      nodes: [
+        { id: 'rl', type: 'OFFENSE_PLAYER', label: 'RL', x: 0.2, y: 0.3, hasBall: true },
+        { id: 'rr', type: 'OFFENSE_PLAYER', label: 'RR', x: 0.8, y: 0.3, hasBall: true },
+        { id: 'la', type: 'OFFENSE_PLAYER', label: 'LA', x: 0.2, y: 0.7 },
+        { id: 'ra', type: 'OFFENSE_PLAYER', label: 'RA', x: 0.8, y: 0.7 }
+      ],
+      paths: [],
+      keyframes: [
+        {
+          id: 'kf-0',
+          index: 0,
+          durationMs: 1000,
+          pauseAfterMs: 0,
+          nodeStates: {
+            rl: { x: 0.2, y: 0.3, hasBall: true },
+            rr: { x: 0.8, y: 0.3, hasBall: true },
+            la: { x: 0.2, y: 0.7, hasBall: false },
+            ra: { x: 0.8, y: 0.7, hasBall: false }
+          },
+          balls: [
+            { id: 'ball-left', holderNodeId: 'rl', color: '#f59e0b', label: '1' },
+            { id: 'ball-right', holderNodeId: 'rr', color: '#38bdf8', label: '2' }
+          ]
+        },
+        {
+          id: 'kf-1',
+          index: 1,
+          durationMs: 1000,
+          pauseAfterMs: 0,
+          nodeStates: {
+            rl: { x: 0.2, y: 0.3, hasBall: false },
+            rr: { x: 0.8, y: 0.3, hasBall: false },
+            la: { x: 0.2, y: 0.7, hasBall: true },
+            ra: { x: 0.8, y: 0.7, hasBall: true }
+          },
+          balls: [
+            // Crossing passes: ball-left goes to RA (0.8, 0.7), ball-right goes to LA (0.2, 0.7)
+            { id: 'ball-left', holderNodeId: 'ra', color: '#f59e0b', label: '1' },
+            { id: 'ball-right', holderNodeId: 'la', color: '#38bdf8', label: '2' }
+          ]
+        }
+      ]
+    };
+
+    const mid = interpolateTacticBoardAtTime(board, 500);
+    expect(mid.freeBallPositions).toHaveLength(2);
+    const b1 = mid.freeBallPositions.find((b) => b.id === 'ball-left');
+    const b2 = mid.freeBallPositions.find((b) => b.id === 'ball-right');
+    expect(b1?.x).toBeCloseTo(0.5, 3);
+    expect(b1?.y).toBeCloseTo(0.5, 3);
+    expect(b1?.color).toBe('#f59e0b');
+    expect(b1?.label).toBe('1');
+    expect(b2?.x).toBeCloseTo(0.5, 3);
+    expect(b2?.y).toBeCloseTo(0.5, 3);
+    expect(b2?.color).toBe('#38bdf8');
+    expect(b2?.label).toBe('2');
+
+    const end = interpolateTacticBoardAtTime(board, 1000);
+    expect(end.freeBallPositions).toHaveLength(0);
+    expect(end.heldBallCounts.ra).toBe(1);
+    expect(end.heldBallCounts.la).toBe(1);
+  });
+
+  it('persists and animates multiple simultaneous free balls from parallel shots', () => {
+    const board: TacticBoardData = {
+      version: 2,
+      courtTemplate: 'HALF_COURT_VERTICAL',
+      nodes: [
+        { id: 'rl', type: 'OFFENSE_PLAYER', label: 'RL', x: 0.25, y: 0.5, hasBall: true },
+        { id: 'rr', type: 'OFFENSE_PLAYER', label: 'RR', x: 0.75, y: 0.5, hasBall: true }
+      ],
+      paths: [
+        {
+          id: 'shot1',
+          type: 'SHOT_PATH',
+          stepNumber: 1,
+          fromNodeId: 'rl',
+          points: [{ x: 0.25, y: 0.5 }, { x: 0.45, y: 0.1 }]
+        },
+        {
+          id: 'shot2',
+          type: 'SHOT_PATH',
+          stepNumber: 1,
+          fromNodeId: 'rr',
+          points: [{ x: 0.75, y: 0.5 }, { x: 0.55, y: 0.1 }]
+        }
+      ]
+    };
+
+    const animated = generateKeyframesFromPaths(board);
+    const kf1 = animated.keyframes![1];
+    expect(kf1.balls).toHaveLength(2);
+    expect(kf1.balls![0]).toMatchObject({ id: 'ball-1', x: 0.45, y: 0.1 });
+    expect(kf1.balls![1]).toMatchObject({ id: 'ball-2', x: 0.55, y: 0.1 });
+
+    const mid = interpolateTacticBoardAtTime(animated, 700);
+    expect(mid.freeBallPositions).toHaveLength(2);
+    expect(mid.freeBallPositions[0].x).toBeCloseTo(0.35, 3);
+    expect(mid.freeBallPositions[1].x).toBeCloseTo(0.65, 3);
+
+    const end = interpolateTacticBoardAtTime(animated, 1400);
+    expect(end.freeBallPositions).toHaveLength(2);
+    expect(end.freeBallPositions[0].id).toBe('ball-1');
+    expect(end.freeBallPositions[0].x).toBeCloseTo(0.45, 3);
+    expect(end.freeBallPositions[0].y).toBeCloseTo(0.1, 3);
+    expect(end.freeBallPositions[1].id).toBe('ball-2');
+    expect(end.freeBallPositions[1].x).toBeCloseTo(0.55, 3);
+    expect(end.freeBallPositions[1].y).toBeCloseTo(0.1, 3);
+  });
+
+  it('supports coach ball supply (ballCount) for sequential Nachwurf chains', () => {
+    const board: TacticBoardData = {
+      version: 2,
+      courtTemplate: 'HALF_COURT_VERTICAL',
+      nodes: [
+        { id: 'coach', type: 'COACH_FEEDER', label: 'T', x: 0.5, y: 0.7, hasBall: true, ballCount: 2 },
+        { id: 'rl', type: 'OFFENSE_PLAYER', label: 'RL', x: 0.25, y: 0.4 },
+        { id: 'rr', type: 'OFFENSE_PLAYER', label: 'RR', x: 0.75, y: 0.4 }
+      ],
+      paths: [
+        {
+          id: 'p1',
+          type: 'PASS_PATH',
+          stepNumber: 1,
+          fromNodeId: 'coach',
+          toNodeId: 'rl',
+          points: [{ x: 0.5, y: 0.7 }, { x: 0.25, y: 0.4 }]
+        },
+        {
+          id: 'p2',
+          type: 'PASS_PATH',
+          stepNumber: 2,
+          fromNodeId: 'coach',
+          toNodeId: 'rr',
+          points: [{ x: 0.5, y: 0.7 }, { x: 0.75, y: 0.4 }]
+        }
+      ]
+    };
+
+    const animated = generateKeyframesFromPaths(board);
+    expect(animated.keyframes).toHaveLength(3);
+
+    const startFrame = interpolateTacticBoardAtTime(animated, 0);
+    expect(startFrame.heldBallCounts.coach).toBe(2);
+
+    // At end of step 1 (1400ms), RL holds ball-1 and coach still holds ball-2
+    const afterStep1 = interpolateTacticBoardAtTime(animated, 1400);
+    expect(afterStep1.heldBallCounts.rl).toBe(1);
+    expect(afterStep1.heldBallCounts.coach).toBe(1);
+    expect(afterStep1.nodes.find((n) => n.id === 'coach')?.hasBall).toBe(true);
+
+    // At end of step 2 (1700 + 1400 = 3100ms), RL holds ball-1, RR holds ball-2, coach has 0
+    const afterStep2 = interpolateTacticBoardAtTime(animated, 3100);
+    expect(afterStep2.heldBallCounts.rl).toBe(1);
+    expect(afterStep2.heldBallCounts.rr).toBe(1);
+    expect(afterStep2.heldBallCounts.coach).toBeUndefined();
+    expect(afterStep2.nodes.find((n) => n.id === 'coach')?.hasBall).toBe(false);
+  });
+
+  it('respects visible: false, explicit path.ballId on curved paths, single-keyframe balls, and horizontal mirroring', () => {
+    const board: TacticBoardData = {
+      version: 2,
+      courtTemplate: 'HALF_COURT_VERTICAL',
+      nodes: [
+        { id: 'rl', type: 'OFFENSE_PLAYER', label: 'RL', x: 0.2, y: 0.5, hasBall: true },
+        { id: 'rr', type: 'OFFENSE_PLAYER', label: 'RR', x: 0.8, y: 0.5 }
+      ],
+      paths: [
+        {
+          id: 'curved-pass',
+          type: 'PASS_PATH',
+          stepNumber: 1,
+          ballId: 'ball-special',
+          fromNodeId: 'rl',
+          toNodeId: 'rr',
+          controlPoint: { x: 0.5, y: 0.2 },
+          curved: true,
+          points: [{ x: 0.2, y: 0.5 }, { x: 0.8, y: 0.5 }]
+        }
+      ],
+      keyframes: [
+        {
+          id: 'kf-0',
+          index: 0,
+          durationMs: 1000,
+          pauseAfterMs: 0,
+          nodeStates: {
+            rl: { x: 0.2, y: 0.5, hasBall: true },
+            rr: { x: 0.8, y: 0.5, hasBall: false }
+          },
+          balls: [
+            { id: 'ball-special', holderNodeId: 'rl', visible: true },
+            { id: 'ball-hidden', x: 0.3, y: 0.3, visible: false }
+          ]
+        },
+        {
+          id: 'kf-1',
+          index: 1,
+          durationMs: 1000,
+          pauseAfterMs: 0,
+          activePathIds: ['curved-pass'],
+          nodeStates: {
+            rl: { x: 0.2, y: 0.5, hasBall: false },
+            rr: { x: 0.8, y: 0.5, hasBall: true }
+          },
+          balls: [
+            { id: 'ball-special', holderNodeId: 'rr', visible: true },
+            { id: 'ball-hidden', x: 0.3, y: 0.3, visible: false }
+          ]
+        }
+      ]
+    };
+
+    const mid = interpolateTacticBoardAtTime(board, 500);
+    expect(mid.freeBallPositions).toHaveLength(1);
+    expect(mid.freeBallPositions[0].id).toBe('ball-special');
+    // Quadratic bezier midpoint at t=0.5: 0.25*0.5 + 0.5*0.2 + 0.25*0.5 = 0.35
+    expect(mid.freeBallPositions[0].y).toBeCloseTo(0.35, 3);
+
+    const mirrored = mirrorTacticBoardHorizontal(board);
+    expect(mirrored.keyframes?.[0].balls?.[1].x).toBeCloseTo(0.7, 3);
+    expect(mirrored.keyframes?.[0].balls?.[0].holderNodeId).toBe('rl');
+
+    const singleKfBoard: TacticBoardData = {
+      ...board,
+      keyframes: [
+        {
+          id: 'kf-only',
+          index: 0,
+          durationMs: 1000,
+          nodeStates: {
+            rl: { x: 0.2, y: 0.5, hasBall: true },
+            rr: { x: 0.8, y: 0.5, hasBall: false }
+          },
+          balls: [
+            { id: 'b1', holderNodeId: 'rl', visible: true },
+            { id: 'b2', x: 0.4, y: 0.2, color: '#38bdf8', label: '2', visible: true },
+            { id: 'b3', x: 0.6, y: 0.2, visible: false }
+          ]
+        }
+      ]
+    };
+    const singleResolved = resolveKeyframeBalls(singleKfBoard.keyframes![0], singleKfBoard.nodes);
+    expect(singleResolved).toHaveLength(3);
+    const singleFrame = interpolateTacticBoardAtTime(singleKfBoard, 0);
+    expect(singleFrame.heldBallCounts.rl).toBe(1);
+    expect(singleFrame.freeBallPositions).toHaveLength(1);
+    expect(singleFrame.freeBallPositions[0]).toMatchObject({
+      id: 'b2',
+      x: 0.4,
+      y: 0.2,
+      color: '#38bdf8',
+      label: '2'
+    });
   });
 });

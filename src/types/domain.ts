@@ -109,6 +109,7 @@ export interface TacticNode {
   y: number; // Normalized 0.0 to 1.0
   color?: string;
   hasBall?: boolean;
+  ballCount?: number;
   isQueue?: boolean;
   queueCount?: number;
   rotation?: number;
@@ -136,6 +137,7 @@ export interface TacticPath {
   id: string;
   type: TacticPathType;
   stepNumber?: number;
+  ballId?: string;
   fromNodeId?: string;
   fromWaypointId?: string;
   toNodeId?: string;
@@ -154,6 +156,16 @@ export interface TacticKeyframeNodeState {
   visible?: boolean;
 }
 
+export interface TacticBallState {
+  id: string;
+  holderNodeId?: string;
+  x?: number;
+  y?: number;
+  visible?: boolean;
+  color?: string;
+  label?: string;
+}
+
 export interface TacticKeyframe {
   id: string;
   index: number;
@@ -162,6 +174,7 @@ export interface TacticKeyframe {
   pauseAfterMs?: number;
   nodeStates: Record<string, TacticKeyframeNodeState>;
   activePathIds?: string[];
+  balls?: TacticBallState[];
   ballPosition?: {
     holderNodeId?: string;
     x?: number;

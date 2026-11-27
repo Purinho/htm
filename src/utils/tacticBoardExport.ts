@@ -440,7 +440,9 @@ function drawBoardFrameToCanvas(
       ctx.fillText(node.label, 0, node.type === 'OFFENSE_PLAYER' ? 8 : 5);
     }
 
-    if (node.hasBall) {
+    const ballCount =
+      frame.heldBallCounts[node.id] ?? (node.hasBall ? Math.max(1, node.ballCount ?? 1) : 0);
+    if (ballCount > 0) {
       ctx.fillStyle = '#f59e0b';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
@@ -448,6 +450,13 @@ function drawBoardFrameToCanvas(
       ctx.arc(16, -14, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      if (ballCount > 1) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(ballCount), 16, -13.5);
+      }
     }
     ctx.restore();
   }
@@ -461,13 +470,20 @@ function drawBoardFrameToCanvas(
         : [];
   for (const ball of freeBalls) {
     ctx.save();
-    ctx.fillStyle = '#f59e0b';
+    ctx.fillStyle = ball.color ?? '#f59e0b';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(ball.x * width, ball.y * height, 9, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+    if (ball.label) {
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(ball.label, ball.x * width, ball.y * height + 0.5);
+    }
     ctx.restore();
   }
 }

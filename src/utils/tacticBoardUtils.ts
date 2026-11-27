@@ -1,4 +1,5 @@
 import type {
+  TacticBallState,
   TacticBoardData,
   TacticKeyframe,
   TacticKeyframeNodeState,
@@ -203,6 +204,10 @@ export function mirrorTacticBoardHorizontal(board: TacticBoardData): TacticBoard
     return {
       ...kf,
       nodeStates: nextNodeStates,
+      balls: kf.balls?.map((b) => ({
+        ...b,
+        x: typeof b.x === 'number' ? Math.round((1 - b.x) * 1000) / 1000 : undefined
+      })),
       ballPosition: kf.ballPosition
         ? {
             ...kf.ballPosition,
@@ -263,6 +268,91 @@ export function distancePointToQuadraticBezier(
 }
 
 /**
+ * Builds baseline initial ball states from static board nodes (respecting ballCount).
+ */
+export function buildInitialBalls(nodes: TacticNode[]): TacticBallState[] {
+  const balls: TacticBallState[] = [];
+  let seq = 1;
+  for (const node of nodes) {
+    const count =
+      node.hasBall || (typeof node.ballCount === 'number' && node.ballCount > 0)
+        ? Math.max(node.ballCount ?? 0, node.hasBall ? 1 : 0)
+        : 0;
+    for (let i = 0; i < count; i++) {
+      balls.push({
+        id: `ball-${seq++}`,
+        holderNodeId: node.id,
+        visible: true
+      });
+    }
+  }
+  return balls;
+}
+
+/**
+ * Resolves the authoritative list of balls for a keyframe, falling back to legacy
+ * nodeStates[].hasBall and ballPosition when kf.balls is not present.
+ */
+export function resolveKeyframeBalls(
+  kf: TacticKeyframe,
+  nodes: TacticNode[]
+): TacticBallState[] {
+  if (Array.isArray(kf.balls)) {
+    return kf.balls.map((b) => ({ ...b }));
+  }
+
+  const balls: TacticBallState[] = [];
+  let seq = 1;
+  const seenNodeIds = new Set<string>();
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  for (const node of nodes) {
+    seenNodeIds.add(node.id);
+    if (kf.nodeStates[node.id]?.hasBall) {
+      const count = Math.max(1, node.ballCount ?? 1);
+      for (let i = 0; i < count; i++) {
+        balls.push({ id: `ball-${seq++}`, holderNodeId: node.id, visible: true });
+      }
+    }
+  }
+
+  for (const [nodeId, st] of Object.entries(kf.nodeStates)) {
+    if (seenNodeIds.has(nodeId) || !st?.hasBall) continue;
+    const baseNode = nodeMap.get(nodeId);
+    const count = Math.max(1, baseNode?.ballCount ?? 1);
+    for (let i = 0; i < count; i++) {
+      balls.push({ id: `ball-${seq++}`, holderNodeId: nodeId, visible: true });
+    }
+  }
+
+  if (kf.ballPosition) {
+    if (
+      !kf.ballPosition.holderNodeId &&
+      typeof kf.ballPosition.x === 'number' &&
+      typeof kf.ballPosition.y === 'number'
+    ) {
+      balls.push({
+        id: `ball-${seq++}`,
+        x: kf.ballPosition.x,
+        y: kf.ballPosition.y,
+        visible: true
+      });
+    } else if (
+      kf.ballPosition.holderNodeId &&
+      !balls.some((b) => b.holderNodeId === kf.ballPosition?.holderNodeId)
+    ) {
+      balls.push({
+        id: `ball-${seq++}`,
+        holderNodeId: kf.ballPosition.holderNodeId,
+        visible: true
+      });
+    }
+  }
+
+  return balls;
+}
+
+/**
  * Builds a baseline KeyframeNodeState map from the static board nodes.
  */
 export function buildInitialNodeStates(
@@ -273,7 +363,7 @@ export function buildInitialNodeStates(
     states[node.id] = {
       x: node.x,
       y: node.y,
-      hasBall: Boolean(node.hasBall),
+      hasBall: Boolean(node.hasBall || (node.ballCount ?? 0) > 0),
       rotation: node.rotation,
       visible: true
     };
@@ -298,12 +388,27 @@ export function createKeyframeFromBoardOrPrevious(
       : {
           x: node.x,
           y: node.y,
-          hasBall: Boolean(node.hasBall),
+          hasBall: Boolean(node.hasBall || (node.ballCount ?? 0) > 0),
           rotation: node.rotation,
           visible: true
         };
   }
 
+  if (previous) {
+    return {
+      id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      index,
+      label: label ?? `Szene ${index + 1}`,
+      durationMs: 1400,
+      pauseAfterMs: 300,
+      nodeStates,
+      activePathIds: [],
+      ...(previous.balls ? { balls: previous.balls.map((b) => ({ ...b })) } : {}),
+      ...(previous.ballPosition ? { ballPosition: { ...previous.ballPosition } } : {})
+    };
+  }
+
+  const initialBalls = buildInitialBalls(board.nodes);
   return {
     id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     index,
@@ -311,7 +416,11 @@ export function createKeyframeFromBoardOrPrevious(
     durationMs: 1400,
     pauseAfterMs: 300,
     nodeStates,
-    activePathIds: []
+    activePathIds: [],
+    ...(initialBalls.length > 0 ? { balls: initialBalls } : {}),
+    ...(initialBalls.length === 1 && initialBalls[0].holderNodeId
+      ? { ballPosition: { holderNodeId: initialBalls[0].holderNodeId } }
+      : {})
   };
 }
 
@@ -357,7 +466,19 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
 
   const keyframes: TacticKeyframe[] = [];
   let currentStates = buildInitialNodeStates(board.nodes);
-  const initialHolders = board.nodes.filter((n) => n.hasBall).map((n) => n.id);
+  let currentBalls = buildInitialBalls(board.nodes);
+  let nextBallSeq = currentBalls.length + 1;
+
+  const allocBallId = (existing: TacticBallState[], prevExisting?: TacticBallState[]): string => {
+    const taken = new Set<string>([
+      ...existing.map((b) => b.id),
+      ...(prevExisting ?? []).map((b) => b.id)
+    ]);
+    while (taken.has(`ball-${nextBallSeq}`)) {
+      nextBallSeq++;
+    }
+    return `ball-${nextBallSeq++}`;
+  };
 
   keyframes.push({
     id: 'kf-0',
@@ -367,7 +488,11 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
     pauseAfterMs: 250,
     nodeStates: JSON.parse(JSON.stringify(currentStates)),
     activePathIds: [],
-    ballPosition: initialHolders.length === 1 ? { holderNodeId: initialHolders[0] } : undefined
+    balls: currentBalls.map((b) => ({ ...b })),
+    ballPosition:
+      currentBalls.length === 1 && currentBalls[0].holderNodeId
+        ? { holderNodeId: currentBalls[0].holderNodeId }
+        : undefined
   });
 
   // Group paths by stepNumber so simultaneous actions animate together
@@ -386,10 +511,12 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
     const nextStates: Record<string, TacticKeyframeNodeState> = JSON.parse(
       JSON.stringify(currentStates)
     );
-    const releasedBallNodeIds = new Set<string>();
-    const receivedBallNodeIds = new Set<string>();
-    const freeBallEndpoints: TacticPathPoint[] = [];
-    let ballPathCount = 0;
+    const nextBalls: TacticBallState[] = currentBalls.map((b) => ({ ...b }));
+    const usedBallIds = new Set<string>();
+    const prevKf = keyframes[keyframes.length - 1];
+    const groupBallPaths = group.paths.filter(
+      (p) => (p.type === 'PASS_PATH' || p.type === 'SHOT_PATH') && p.points.length >= 2
+    );
     const labels: string[] = [];
 
     for (const path of group.paths) {
@@ -405,24 +532,103 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
           ? path.toNodeId
           : findNodeNearInStates(board.nodes, endPt, currentStates);
 
-      if (path.type === 'PASS_PATH') {
-        ballPathCount++;
-        labels.push('Pass');
-        if (sourceNodeId && nextStates[sourceNodeId]) {
-          releasedBallNodeIds.add(sourceNodeId);
+      if (path.type === 'PASS_PATH' || path.type === 'SHOT_PATH') {
+        labels.push(path.type === 'PASS_PATH' ? 'Pass' : 'Wurf');
+
+        let ball: TacticBallState | undefined;
+        if (path.ballId) {
+          ball = nextBalls.find((b) => b.id === path.ballId && !usedBallIds.has(b.id));
+          if (!ball) {
+            const seedBall: TacticBallState = {
+              id: path.ballId,
+              holderNodeId: sourceNodeId,
+              x: sourceNodeId ? undefined : startPt.x,
+              y: sourceNodeId ? undefined : startPt.y,
+              visible: true
+            };
+            prevKf.balls = [...(prevKf.balls ?? []), { ...seedBall }];
+            if (sourceNodeId && prevKf.nodeStates[sourceNodeId]) {
+              prevKf.nodeStates[sourceNodeId].hasBall = true;
+            }
+            ball = { ...seedBall };
+            nextBalls.push(ball);
+          }
         }
-        if (targetNodeId && nextStates[targetNodeId]) {
-          receivedBallNodeIds.add(targetNodeId);
+
+        if (!ball && sourceNodeId) {
+          ball = nextBalls.find(
+            (b) => !usedBallIds.has(b.id) && b.visible !== false && b.holderNodeId === sourceNodeId
+          );
+        }
+
+        if (!ball && sourceNodeId) {
+          const srcNode = board.nodes.find((n) => n.id === sourceNodeId);
+          if (srcNode && (srcNode.type === 'COACH_FEEDER' || srcNode.isQueue)) {
+            const spawnedId = allocBallId(nextBalls, prevKf.balls);
+            const seedBall: TacticBallState = {
+              id: spawnedId,
+              holderNodeId: sourceNodeId,
+              visible: true
+            };
+            prevKf.balls = [...(prevKf.balls ?? []), { ...seedBall }];
+            if (prevKf.nodeStates[sourceNodeId]) {
+              prevKf.nodeStates[sourceNodeId].hasBall = true;
+            }
+            ball = { ...seedBall };
+            nextBalls.push(ball);
+          }
+        }
+
+        if (!ball && groupBallPaths.length === 1) {
+          const unusedVisible = nextBalls.filter(
+            (b) => !usedBallIds.has(b.id) && b.visible !== false
+          );
+          if (unusedVisible.length === 1) {
+            ball = unusedVisible[0];
+          }
+        }
+
+        if (!ball) {
+          ball = nextBalls.find(
+            (b) =>
+              !usedBallIds.has(b.id) &&
+              b.visible !== false &&
+              !b.holderNodeId &&
+              typeof b.x === 'number' &&
+              typeof b.y === 'number' &&
+              Math.hypot(b.x - startPt.x, b.y - startPt.y) <= 0.08
+          );
+        }
+
+        if (!ball) {
+          const spawnedId = allocBallId(nextBalls, prevKf.balls);
+          const seedBall: TacticBallState = {
+            id: spawnedId,
+            holderNodeId: sourceNodeId,
+            x: sourceNodeId ? undefined : startPt.x,
+            y: sourceNodeId ? undefined : startPt.y,
+            visible: true
+          };
+          prevKf.balls = [...(prevKf.balls ?? []), { ...seedBall }];
+          if (sourceNodeId && prevKf.nodeStates[sourceNodeId]) {
+            prevKf.nodeStates[sourceNodeId].hasBall = true;
+          }
+          ball = { ...seedBall };
+          nextBalls.push(ball);
+        }
+
+        usedBallIds.add(ball.id);
+        if (path.type === 'PASS_PATH' && targetNodeId && nextStates[targetNodeId]) {
+          ball.holderNodeId = targetNodeId;
+          ball.x = undefined;
+          ball.y = undefined;
+          ball.visible = true;
         } else {
-          freeBallEndpoints.push({ x: endPt.x, y: endPt.y });
+          ball.holderNodeId = undefined;
+          ball.x = endPt.x;
+          ball.y = endPt.y;
+          ball.visible = true;
         }
-      } else if (path.type === 'SHOT_PATH') {
-        ballPathCount++;
-        labels.push('Wurf');
-        if (sourceNodeId && nextStates[sourceNodeId]) {
-          releasedBallNodeIds.add(sourceNodeId);
-        }
-        freeBallEndpoints.push({ x: endPt.x, y: endPt.y });
       } else {
         // RUN_PATH, DRIBBLE_PATH, FEINT_PATH, SCREEN_BLOCK_PATH
         labels.push(
@@ -444,30 +650,21 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
       }
     }
 
-    if (ballPathCount === 1 && releasedBallNodeIds.size === 0) {
-      const prevHolders = Object.keys(currentStates).filter((id) => currentStates[id].hasBall);
-      if (prevHolders.length === 1) {
-        releasedBallNodeIds.add(prevHolders[0]);
-      }
+    for (const id of Object.keys(nextStates)) {
+      nextStates[id].hasBall = nextBalls.some(
+        (b) => b.visible !== false && b.holderNodeId === id
+      );
     }
 
-    for (const id of releasedBallNodeIds) {
-      if (!receivedBallNodeIds.has(id) && nextStates[id]) {
-        nextStates[id].hasBall = false;
-      }
-    }
-    for (const id of receivedBallNodeIds) {
-      if (nextStates[id]) {
-        nextStates[id].hasBall = true;
-      }
-    }
-
-    const finalHolders = Object.keys(nextStates).filter((id) => nextStates[id].hasBall);
+    const visibleBalls = nextBalls.filter((b) => b.visible !== false);
     let ballPos: TacticKeyframe['ballPosition'];
-    if (finalHolders.length === 1 && freeBallEndpoints.length === 0) {
-      ballPos = { holderNodeId: finalHolders[0] };
-    } else if (finalHolders.length === 0 && freeBallEndpoints.length === 1) {
-      ballPos = { x: freeBallEndpoints[0].x, y: freeBallEndpoints[0].y };
+    if (visibleBalls.length === 1) {
+      const only = visibleBalls[0];
+      if (only.holderNodeId) {
+        ballPos = { holderNodeId: only.holderNodeId };
+      } else if (typeof only.x === 'number' && typeof only.y === 'number') {
+        ballPos = { x: only.x, y: only.y };
+      }
     }
 
     keyframes.push({
@@ -478,10 +675,12 @@ export function generateKeyframesFromPaths(board: TacticBoardData): TacticBoardD
       pauseAfterMs: 300,
       nodeStates: nextStates,
       activePathIds: group.paths.map((p) => p.id),
+      balls: nextBalls,
       ballPosition: ballPos
     });
 
     currentStates = nextStates;
+    currentBalls = nextBalls;
   });
 
   return {
@@ -515,11 +714,20 @@ export function getTotalAnimationDurationMs(keyframes?: TacticKeyframe[]): numbe
   return total;
 }
 
+export interface InterpolatedFreeBall {
+  id?: string;
+  x: number;
+  y: number;
+  color?: string;
+  label?: string;
+}
+
 export interface InterpolatedBoardFrame {
   nodes: TacticNode[];
   hiddenNodeIds: Set<string>;
-  freeBallPosition?: { x: number; y: number };
-  freeBallPositions: { x: number; y: number }[];
+  freeBallPosition?: InterpolatedFreeBall;
+  freeBallPositions: InterpolatedFreeBall[];
+  heldBallCounts: Record<string, number>;
   activePathIds: Set<string>;
   currentKeyframeIndex: number;
   trails: { nodeId: string; points: TacticPathPoint[]; color?: string }[];
@@ -534,6 +742,23 @@ function lerpAngle(a: number, b: number, t: number): number {
   return (a + diff * t + 360) % 360;
 }
 
+function getBallPointInStates(
+  ball: TacticBallState,
+  states: Record<string, TacticKeyframeNodeState>,
+  boardNodes: TacticNode[]
+): TacticPathPoint | undefined {
+  if (ball.holderNodeId) {
+    const st = states[ball.holderNodeId];
+    if (st) return { x: st.x, y: st.y };
+    const base = boardNodes.find((n) => n.id === ball.holderNodeId);
+    if (base) return { x: base.x, y: base.y };
+  }
+  if (typeof ball.x === 'number' && typeof ball.y === 'number') {
+    return { x: ball.x, y: ball.y };
+  }
+  return undefined;
+}
+
 /**
  * Interpolates node positions, rotations, ball flight, and active paths at a given timeMs.
  */
@@ -543,10 +768,17 @@ export function interpolateTacticBoardAtTime(
 ): InterpolatedBoardFrame {
   const keyframes = board.keyframes ?? [];
   if (keyframes.length === 0) {
+    const heldBallCounts: Record<string, number> = {};
+    for (const n of board.nodes) {
+      if (n.hasBall || (typeof n.ballCount === 'number' && n.ballCount > 0)) {
+        heldBallCounts[n.id] = Math.max(n.ballCount ?? 0, n.hasBall ? 1 : 0);
+      }
+    }
     return {
       nodes: board.nodes,
       hiddenNodeIds: new Set(),
       freeBallPositions: [],
+      heldBallCounts,
       activePathIds: new Set(),
       currentKeyframeIndex: 0,
       trails: []
@@ -556,9 +788,12 @@ export function interpolateTacticBoardAtTime(
   if (keyframes.length === 1) {
     const kf = keyframes[0];
     const hidden = new Set<string>();
+    const heldBallCounts: Record<string, number> = {};
+    const freeBallPositions: InterpolatedFreeBall[] = [];
+
     const nodes = board.nodes.map((n) => {
       const st = kf.nodeStates[n.id];
-      if (!st) return n;
+      if (!st) return { ...n };
       if (st.visible === false) hidden.add(n.id);
       return {
         ...n,
@@ -568,15 +803,46 @@ export function interpolateTacticBoardAtTime(
         rotation: st.rotation ?? n.rotation
       };
     });
-    const singleFreeBall =
-      kf.ballPosition && typeof kf.ballPosition.x === 'number' && typeof kf.ballPosition.y === 'number'
-        ? { x: kf.ballPosition.x, y: kf.ballPosition.y }
-        : undefined;
+
+    if (Array.isArray(kf.balls)) {
+      for (const n of nodes) n.hasBall = false;
+      for (const ball of kf.balls) {
+        if (ball.visible === false) continue;
+        if (ball.holderNodeId) {
+          heldBallCounts[ball.holderNodeId] = (heldBallCounts[ball.holderNodeId] ?? 0) + 1;
+          const holder = nodes.find((n) => n.id === ball.holderNodeId);
+          if (holder) holder.hasBall = true;
+        } else if (typeof ball.x === 'number' && typeof ball.y === 'number') {
+          freeBallPositions.push({
+            id: ball.id,
+            x: ball.x,
+            y: ball.y,
+            color: ball.color,
+            label: ball.label
+          });
+        }
+      }
+    } else {
+      for (const n of nodes) {
+        if (n.hasBall) {
+          heldBallCounts[n.id] = Math.max(1, n.ballCount ?? 1);
+        }
+      }
+      if (
+        kf.ballPosition &&
+        typeof kf.ballPosition.x === 'number' &&
+        typeof kf.ballPosition.y === 'number'
+      ) {
+        freeBallPositions.push({ x: kf.ballPosition.x, y: kf.ballPosition.y });
+      }
+    }
+
     return {
       nodes,
       hiddenNodeIds: hidden,
-      freeBallPosition: singleFreeBall,
-      freeBallPositions: singleFreeBall ? [singleFreeBall] : [],
+      freeBallPosition: freeBallPositions[0],
+      freeBallPositions,
+      heldBallCounts,
       activePathIds: new Set(kf.activePathIds ?? []),
       currentKeyframeIndex: 0,
       trails: []
@@ -613,7 +879,7 @@ export function interpolateTacticBoardAtTime(
   const nodes = board.nodes.map((node) => {
     const prevSt = prevKf.nodeStates[node.id];
     const nextSt = nextKf.nodeStates[node.id];
-    if (!prevSt && !nextSt) return node;
+    if (!prevSt && !nextSt) return { ...node };
 
     const p0 = prevSt ?? { x: node.x, y: node.y, hasBall: node.hasBall, rotation: node.rotation, visible: true };
     const p1 = nextSt ?? p0;
@@ -667,13 +933,171 @@ export function interpolateTacticBoardAtTime(
     };
   });
 
-  // Ball flight interpolation: handle simultaneous PASS_PATH / SHOT_PATH actions as well as legacy single-ball keyframes
-  const freeBallPositions: { x: number; y: number }[] = [];
+  // Ball flight interpolation: ID-based when kf.balls is present, otherwise legacy fallback
+  const freeBallPositions: InterpolatedFreeBall[] = [];
+  const heldBallCounts: Record<string, number> = {};
   const activeBallPaths = activePaths.filter(
     (p) => (p.type === 'PASS_PATH' || p.type === 'SHOT_PATH') && p.points.length >= 2
   );
 
-  if (activeBallPaths.length > 0) {
+  if (Array.isArray(prevKf.balls) || Array.isArray(nextKf.balls)) {
+    const prevBalls = resolveKeyframeBalls(prevKf, board.nodes);
+    const nextBalls = resolveKeyframeBalls(nextKf, board.nodes);
+    const prevMap = new Map(prevBalls.map((b) => [b.id, b]));
+    const nextMap = new Map(nextBalls.map((b) => [b.id, b]));
+    const usedBallPathIds = new Set<string>();
+
+    for (const node of nodes) {
+      node.hasBall = false;
+    }
+
+    const addHeldBall = (nodeId: string) => {
+      heldBallCounts[nodeId] = (heldBallCounts[nodeId] ?? 0) + 1;
+      const targetNode = nodes.find((n) => n.id === nodeId);
+      if (targetNode) targetNode.hasBall = true;
+    };
+
+    for (const nextBall of nextBalls) {
+      if (nextBall.visible === false) continue;
+      const prevBall = prevMap.get(nextBall.id);
+
+      if (!prevBall || prevBall.visible === false) {
+        if (segProgress > 0.5) {
+          if (nextBall.holderNodeId) {
+            addHeldBall(nextBall.holderNodeId);
+          } else if (typeof nextBall.x === 'number' && typeof nextBall.y === 'number') {
+            freeBallPositions.push({
+              id: nextBall.id,
+              x: nextBall.x,
+              y: nextBall.y,
+              color: nextBall.color,
+              label: nextBall.label
+            });
+          }
+        }
+        continue;
+      }
+
+      if (prevBall.holderNodeId && prevBall.holderNodeId === nextBall.holderNodeId) {
+        addHeldBall(nextBall.holderNodeId);
+        continue;
+      }
+
+      const pStart = getBallPointInStates(prevBall, prevKf.nodeStates, board.nodes);
+      const pEnd = getBallPointInStates(nextBall, nextKf.nodeStates, board.nodes);
+
+      if (!pStart && pEnd) {
+        if (segProgress > 0.5) {
+          if (nextBall.holderNodeId) {
+            addHeldBall(nextBall.holderNodeId);
+          } else {
+            freeBallPositions.push({
+              id: nextBall.id,
+              x: pEnd.x,
+              y: pEnd.y,
+              color: nextBall.color,
+              label: nextBall.label
+            });
+          }
+        }
+        continue;
+      }
+
+      if (!pStart || !pEnd) continue;
+
+      if (
+        !prevBall.holderNodeId &&
+        !nextBall.holderNodeId &&
+        Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y) < 0.001
+      ) {
+        freeBallPositions.push({
+          id: nextBall.id,
+          x: pEnd.x,
+          y: pEnd.y,
+          color: nextBall.color ?? prevBall.color,
+          label: nextBall.label ?? prevBall.label
+        });
+        continue;
+      }
+
+      let matchingPath = activeBallPaths.find(
+        (p) => !usedBallPathIds.has(p.id) && p.ballId === nextBall.id
+      );
+
+      if (!matchingPath) {
+        matchingPath = activeBallPaths.find((p) => {
+          if (usedBallPathIds.has(p.id)) return false;
+          const firstPt = p.points[0];
+          const lastPt = p.points[p.points.length - 1];
+          const srcId =
+            p.fromNodeId && prevKf.nodeStates[p.fromNodeId]
+              ? p.fromNodeId
+              : findNodeNearInStates(board.nodes, firstPt, prevKf.nodeStates);
+          const tgtId =
+            p.type === 'PASS_PATH'
+              ? p.toNodeId && nextKf.nodeStates[p.toNodeId]
+                ? p.toNodeId
+                : findNodeNearInStates(board.nodes, lastPt, nextKf.nodeStates)
+              : undefined;
+
+          const sourceMatches = prevBall.holderNodeId
+            ? srcId === prevBall.holderNodeId
+            : Math.hypot(firstPt.x - pStart.x, firstPt.y - pStart.y) <= 0.08;
+          if (!sourceMatches) return false;
+
+          if (p.type === 'PASS_PATH' && nextBall.holderNodeId) {
+            return tgtId === nextBall.holderNodeId;
+          }
+          return !nextBall.holderNodeId && Math.hypot(lastPt.x - pEnd.x, lastPt.y - pEnd.y) <= 0.08;
+        });
+      }
+
+      if (matchingPath) {
+        usedBallPathIds.add(matchingPath.id);
+      }
+
+      if (segProgress === 0 && prevBall.holderNodeId) {
+        addHeldBall(prevBall.holderNodeId);
+      } else if (segProgress < 0.95 || !nextBall.holderNodeId) {
+        const pos =
+          matchingPath?.controlPoint && matchingPath.points.length === 2
+            ? evalQuadraticBezier(pStart, matchingPath.controlPoint, pEnd, eased)
+            : {
+                x: pStart.x + (pEnd.x - pStart.x) * eased,
+                y: pStart.y + (pEnd.y - pStart.y) * eased
+              };
+        freeBallPositions.push({
+          id: nextBall.id,
+          x: pos.x,
+          y: pos.y,
+          color: nextBall.color ?? prevBall.color,
+          label: nextBall.label ?? prevBall.label
+        });
+      } else {
+        addHeldBall(nextBall.holderNodeId);
+      }
+    }
+
+    // Disappearing balls remain visible during first half of transition
+    for (const prevBall of prevBalls) {
+      if (prevBall.visible === false) continue;
+      const nextBall = nextMap.get(prevBall.id);
+      if (nextBall && nextBall.visible !== false) continue;
+      if (segProgress <= 0.5) {
+        if (prevBall.holderNodeId) {
+          addHeldBall(prevBall.holderNodeId);
+        } else if (typeof prevBall.x === 'number' && typeof prevBall.y === 'number') {
+          freeBallPositions.push({
+            id: prevBall.id,
+            x: prevBall.x,
+            y: prevBall.y,
+            color: prevBall.color,
+            label: prevBall.label
+          });
+        }
+      }
+    }
+  } else if (activeBallPaths.length > 0) {
     const inFlightSourceIds = new Set<string>();
     const inFlightTargetIds = new Set<string>();
 
@@ -724,6 +1148,9 @@ export function interpolateTacticBoardAtTime(
         node.hasBall = true;
       } else {
         node.hasBall = segProgress >= 0.9 ? Boolean(nextKf.nodeStates[node.id]?.hasBall) : false;
+      }
+      if (node.hasBall) {
+        heldBallCounts[node.id] = Math.max(1, node.ballCount ?? 1);
       }
     }
   } else {
@@ -797,6 +1224,12 @@ export function interpolateTacticBoardAtTime(
         }
       }
     }
+
+    for (const node of nodes) {
+      if (node.hasBall) {
+        heldBallCounts[node.id] = Math.max(1, node.ballCount ?? 1);
+      }
+    }
   }
 
   return {
@@ -804,6 +1237,7 @@ export function interpolateTacticBoardAtTime(
     hiddenNodeIds,
     freeBallPosition: freeBallPositions[0],
     freeBallPositions,
+    heldBallCounts,
     activePathIds,
     currentKeyframeIndex: segIndex,
     trails

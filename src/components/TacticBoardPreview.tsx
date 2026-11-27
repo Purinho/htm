@@ -468,22 +468,45 @@ export function TacticBoardPreview({
 
           return (
             <g key={node.id} transform={`translate(${cx}, ${cy})`}>
-              <TacticPlayerGlyph node={node} scale={0.85} />
+              <TacticPlayerGlyph
+                node={node}
+                scale={0.85}
+                ballCount={
+                  frame
+                    ? (frame.heldBallCounts[node.id] ?? 0)
+                    : node.hasBall
+                      ? Math.max(1, node.ballCount ?? 1)
+                      : 0
+                }
+              />
             </g>
           );
         })}
 
         {/* Free ball(s) in flight */}
         {freeBallPositions.map((ball, idx) => (
-          <circle
-            key={`free-ball-${idx}`}
-            cx={ball.x * width}
-            cy={ball.y * height}
-            r="6.5"
-            fill="#f59e0b"
-            stroke="#0f172a"
-            strokeWidth="1.8"
-          />
+          <g key={ball.id ?? `free-ball-${idx}`}>
+            <circle
+              cx={ball.x * width}
+              cy={ball.y * height}
+              r="6.5"
+              fill={ball.color ?? '#f59e0b'}
+              stroke="#0f172a"
+              strokeWidth="1.8"
+            />
+            {ball.label && (
+              <text
+                x={ball.x * width}
+                y={ball.y * height + 2.5}
+                textAnchor="middle"
+                fontSize="7.5"
+                fontWeight="bold"
+                fill="#0f172a"
+              >
+                {ball.label}
+              </text>
+            )}
+          </g>
         ))}
       </svg>
 
