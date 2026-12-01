@@ -7,6 +7,10 @@ import {
   groupUpsertEntriesIntoBatches,
   type BatchableUpsertItem
 } from '../utils/cloudSyncBatchUtils';
+import {
+  mergeRemoteRowsByUpdatedAt,
+  mergeRemoteRowsWithoutTimestamp
+} from '../utils/autoSyncUtils';
 import type {
   Club,
   ClubMember,
@@ -307,11 +311,58 @@ interface OutboxGroupedEntry {
   supersededIds: number[];
 }
 
+let syncLockChain: Promise<void> = Promise.resolve();
+
+function runExclusiveSync<T>(task: () => Promise<T>): Promise<T> {
+  const run = syncLockChain.then(task, task);
+  syncLockChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+const cloudPushSuccessListeners = new Set<(flushedCount: number) => void>();
+
+/**
+ * Registers a listener notified whenever a cloud outbox flush succeeds for at least one record.
+ */
+export function subscribeToCloudPushSuccess(
+  listener: (flushedCount: number) => void
+): () => void {
+  cloudPushSuccessListeners.add(listener);
+  return () => {
+    cloudPushSuccessListeners.delete(listener);
+  };
+}
+
+function notifyCloudPushSuccess(flushedCount: number): void {
+  if (flushedCount <= 0) return;
+  for (const listener of cloudPushSuccessListeners) {
+    try {
+      listener(flushedCount);
+    } catch {
+      // Ignore listener errors so cloud sync result is never affected
+    }
+  }
+}
+
 /**
  * Flushes all pending local Sync-Outbox operations to Supabase PostgreSQL
  * using the authenticated user's session JWT.
  */
 export async function flushSyncOutboxToCloud(options?: {
+  onProgress?: (processed: number, total: number) => void;
+}): Promise<{
+  flushedCount: number;
+  failedCount: number;
+  lastErrorMessage?: string;
+  mode: CloudSyncMode;
+}> {
+  return runExclusiveSync(() => flushSyncOutboxToCloudInternal(options));
+}
+
+async function flushSyncOutboxToCloudInternal(options?: {
   onProgress?: (processed: number, total: number) => void;
 }): Promise<{
   flushedCount: number;
@@ -515,34 +566,11 @@ export async function flushSyncOutboxToCloud(options?: {
     }
   }
 
-  return { flushedCount, failedCount, lastErrorMessage, mode: 'CLOUD' };
-}
-
-function mergeByUpdatedAt<T extends { id: string; updated_at?: string }>(
-  localRows: T[],
-  remoteRows: T[],
-  pendingIds: Set<string>
-): T[] {
-  const localMap = new Map(localRows.map((r) => [r.id, r]));
-  const toPut: T[] = [];
-
-  for (const remote of remoteRows) {
-    if (pendingIds.has(remote.id)) {
-      continue;
-    }
-    const local = localMap.get(remote.id);
-    if (!local) {
-      toPut.push(remote);
-      continue;
-    }
-    const remoteTs = remote.updated_at ? Date.parse(remote.updated_at) : 0;
-    const localTs = local.updated_at ? Date.parse(local.updated_at) : 0;
-    if (remoteTs >= localTs) {
-      toPut.push(remote);
-    }
+  if (flushedCount > 0) {
+    notifyCloudPushSuccess(flushedCount);
   }
 
-  return toPut;
+  return { flushedCount, failedCount, lastErrorMessage, mode: 'CLOUD' };
 }
 
 /**
@@ -566,6 +594,10 @@ export function findDeletedLocalIds<T extends { id: string }>(
  * 2. Pulls the user's club data from Supabase into local IndexedDB (Last-Write-Wins).
  */
 export async function syncWithSupabaseCloud(): Promise<CloudSyncResult> {
+  return runExclusiveSync(() => syncWithSupabaseCloudInternal());
+}
+
+async function syncWithSupabaseCloudInternal(): Promise<CloudSyncResult> {
   if (!isSupabaseConfigured()) {
     return { mode: 'LOCAL_ONLY', pushedCount: 0, pulledCount: 0 };
   }
@@ -581,8 +613,8 @@ export async function syncWithSupabaseCloud(): Promise<CloudSyncResult> {
     return { mode: 'AUTH_REQUIRED', pushedCount: 0, pulledCount: 0 };
   }
 
-  // 1. Push pending local changes first
-  const pushResult = await flushSyncOutboxToCloud();
+  // 1. Push pending local changes first (call internal helper to avoid re-entering sync lock)
+  const pushResult = await flushSyncOutboxToCloudInternal();
 
   // 2. Determine user's club memberships
   const { data: myMemberships, error: memberErr } = await supabase
@@ -792,18 +824,22 @@ export async function syncWithSupabaseCloud(): Promise<CloudSyncResult> {
       await prune(db.clubMembers, localMembers, remoteMembers);
       await prune(db.clubs, localClubs, remoteClubs);
 
-      const clubsToPut = mergeByUpdatedAt(localClubs, remoteClubs, pendingIds);
-      const membersToPut = mergeByUpdatedAt(localMembers, remoteMembers, pendingIds);
-      const teamsToPut = mergeByUpdatedAt(localTeams, remoteTeams, pendingIds);
-      const exercisesToPut = mergeByUpdatedAt(localExercises, remoteExercises, pendingIds);
-      const templatesToPut = mergeByUpdatedAt(localTemplates, remoteTemplates, pendingIds);
-      const plansToPut = mergeByUpdatedAt(localPlans, remotePlans, pendingIds);
-      const weeksToPut = mergeByUpdatedAt(localPlanWeeks, remotePlanWeeks, pendingIds);
-      const sessionsToPut = mergeByUpdatedAt(localSessions, remoteSessions, pendingIds);
-      const phasesToPut = mergeByUpdatedAt(localPhases, remotePhases, pendingIds);
-      const blocksToPut = mergeByUpdatedAt(localBlocks, remoteBlocks, pendingIds);
-      const notesToPut = mergeByUpdatedAt(localNotes, remoteNotes, pendingIds);
-      const teamMembersToPut = remoteTeamMembers.filter((tm) => !pendingIds.has(tm.id));
+      const clubsToPut = mergeRemoteRowsByUpdatedAt(localClubs, remoteClubs, pendingIds);
+      const membersToPut = mergeRemoteRowsByUpdatedAt(localMembers, remoteMembers, pendingIds);
+      const teamsToPut = mergeRemoteRowsByUpdatedAt(localTeams, remoteTeams, pendingIds);
+      const exercisesToPut = mergeRemoteRowsByUpdatedAt(localExercises, remoteExercises, pendingIds);
+      const templatesToPut = mergeRemoteRowsByUpdatedAt(localTemplates, remoteTemplates, pendingIds);
+      const plansToPut = mergeRemoteRowsByUpdatedAt(localPlans, remotePlans, pendingIds);
+      const weeksToPut = mergeRemoteRowsByUpdatedAt(localPlanWeeks, remotePlanWeeks, pendingIds);
+      const sessionsToPut = mergeRemoteRowsByUpdatedAt(localSessions, remoteSessions, pendingIds);
+      const phasesToPut = mergeRemoteRowsByUpdatedAt(localPhases, remotePhases, pendingIds);
+      const blocksToPut = mergeRemoteRowsByUpdatedAt(localBlocks, remoteBlocks, pendingIds);
+      const notesToPut = mergeRemoteRowsByUpdatedAt(localNotes, remoteNotes, pendingIds);
+      const teamMembersToPut = mergeRemoteRowsWithoutTimestamp(
+        localTeamMembers,
+        remoteTeamMembers,
+        pendingIds
+      );
 
       if (clubsToPut.length) await db.clubs.bulkPut(clubsToPut);
       if (membersToPut.length) await db.clubMembers.bulkPut(membersToPut);

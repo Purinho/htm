@@ -57,6 +57,28 @@ export class HandballTrainingDB extends Dexie {
 
 export const db = new HandballTrainingDB();
 
+const outboxWriteListeners = new Set<() => void>();
+
+/**
+ * Registers a listener notified whenever a single operation is queued via `queueSyncOperation`.
+ */
+export function subscribeToOutboxWrites(listener: () => void): () => void {
+  outboxWriteListeners.add(listener);
+  return () => {
+    outboxWriteListeners.delete(listener);
+  };
+}
+
+function notifyOutboxWrite(): void {
+  for (const listener of outboxWriteListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors so local writes never fail
+    }
+  }
+}
+
 /**
  * Records a local change in the Sync-Outbox so it can be pushed to Supabase
  * whenever an internet connection & cloud credentials are available.
@@ -75,6 +97,7 @@ export async function queueSyncOperation(
     created_at: new Date().toISOString(),
     synced: 0
   });
+  notifyOutboxWrite();
 }
 
 /**

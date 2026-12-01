@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Bot,
   Building2,
   CalendarRange,
+  CheckCircle2,
   CloudUpload,
   CopyPlus,
   Download,
@@ -19,6 +21,7 @@ import {
   Play,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -56,6 +59,9 @@ import {
   exportClubDatabaseSnapshot,
   syncWithSupabaseCloud
 } from './services/cloudSyncService';
+import { autoSyncService } from './services/autoSyncService';
+import { deriveSyncIndicatorModel, type SyncIndicatorState } from './utils/autoSyncUtils';
+import { isLocalDemoClub } from './utils/standardCatalogUtils';
 import { getSupabaseClient, isSupabaseConfigured } from './services/supabaseClient';
 import { isSafeHttpUrl } from './utils/securityUtils';
 import {
@@ -112,6 +118,59 @@ interface AppHistoryState {
   exerciseId?: string;
   mobileDetailOpen?: boolean;
   plannerSnapshot?: PlannerNavigationSnapshot;
+}
+
+function renderSyncStatusIcon(state: SyncIndicatorState) {
+  switch (state) {
+    case 'SYNCING':
+      return <RefreshCw className="h-3 w-3 animate-spin" />;
+    case 'ERROR':
+      return <AlertTriangle className="h-3 w-3" />;
+    case 'OFFLINE':
+      return <WifiOff className="h-3 w-3" />;
+    case 'PENDING':
+      return <CloudUpload className="h-3 w-3" />;
+    case 'SYNCED':
+      return <CheckCircle2 className="h-3 w-3" />;
+    default:
+      return <CloudUpload className="h-3 w-3" />;
+  }
+}
+
+function getSyncBadgeClasses(state: SyncIndicatorState): string {
+  const base =
+    'inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[10px] font-semibold transition';
+  switch (state) {
+    case 'SYNCING':
+    case 'PENDING':
+      return `${base} bg-blue-950 text-blue-300 hover:bg-blue-900`;
+    case 'ERROR':
+      return `${base} bg-amber-950 text-amber-300 hover:bg-amber-900`;
+    case 'OFFLINE':
+      return `${base} bg-slate-800 text-amber-300 hover:bg-slate-700`;
+    case 'SYNCED':
+      return `${base} bg-emerald-950/70 text-emerald-300 hover:bg-emerald-900/70`;
+    default:
+      return `${base} bg-slate-800 text-slate-300 hover:bg-slate-700`;
+  }
+}
+
+function getTopbarSyncClasses(state: SyncIndicatorState): string {
+  const base =
+    'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition';
+  switch (state) {
+    case 'SYNCING':
+    case 'PENDING':
+      return `${base} border-blue-500/40 bg-blue-950/50 text-blue-200 hover:bg-blue-900/60`;
+    case 'ERROR':
+      return `${base} border-amber-500/50 bg-amber-950/50 text-amber-200 hover:bg-amber-900/60`;
+    case 'OFFLINE':
+      return `${base} border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700`;
+    case 'SYNCED':
+      return `${base} border-emerald-500/40 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50`;
+    default:
+      return `${base} border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700`;
+  }
 }
 
 export function App() {
@@ -398,10 +457,7 @@ const EXERCISE_PAGE_SIZE = 40;
   }
 
   useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      void syncWithSupabaseCloud();
-    };
+    const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -410,6 +466,11 @@ const EXERCISE_PAGE_SIZE = 40;
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  const autoSyncState = useSyncExternalStore(
+    autoSyncService.subscribe,
+    autoSyncService.getSnapshot
+  );
 
   const clubs = useLiveQuery(() => db.clubs.toArray(), []) ?? [];
   const allTeams = useLiveQuery(() => db.teams.toArray(), []) ?? [];
@@ -428,6 +489,53 @@ const EXERCISE_PAGE_SIZE = 40;
   const activeClub = useMemo(
     () => clubs.find((c) => c.id === activeClubId) ?? clubs[0],
     [clubs, activeClubId]
+  );
+
+  const isCloudSyncActive = Boolean(
+    authUserId &&
+      activeClub?.id &&
+      !isLocalDemoClub(activeClub.id, authUserId, isSupabaseConfigured())
+  );
+
+  useEffect(() => {
+    autoSyncService.configure({
+      enabled: isCloudSyncActive,
+      clubId: activeClub?.id ?? null,
+      isHallLiveMode: activeTab === 'HALL_LIVE',
+      onNeedsClubOnboarding: () => {
+        void seedInitialDataIfEmpty();
+        setNeedsClubOnboarding(true);
+        setShowAuthModal(true);
+      }
+    });
+  }, [isCloudSyncActive, activeClub?.id, activeTab]);
+
+  useEffect(() => {
+    return () => {
+      autoSyncService.stop();
+    };
+  }, []);
+
+  const syncIndicator = useMemo(
+    () =>
+      deriveSyncIndicatorModel({
+        isOnline,
+        isCloudActive: isCloudSyncActive,
+        isSyncing: autoSyncState.isSyncing,
+        pendingSyncCount,
+        lastErrorMessage: autoSyncState.lastErrorMessage,
+        isRealtimeConnected: autoSyncState.isRealtimeConnected,
+        lastSyncedAt: autoSyncState.lastSyncedAt
+      }),
+    [
+      isOnline,
+      isCloudSyncActive,
+      autoSyncState.isSyncing,
+      pendingSyncCount,
+      autoSyncState.lastErrorMessage,
+      autoSyncState.isRealtimeConnected,
+      autoSyncState.lastSyncedAt
+    ]
   );
 
   function handleSelectClub(clubId: string) {
@@ -843,7 +951,7 @@ const EXERCISE_PAGE_SIZE = 40;
       return;
     }
 
-    const res = await syncWithSupabaseCloud();
+    const res = await autoSyncService.triggerManualSync();
     if (res.mode === 'LOCAL_ONLY') {
       setSyncStatusBanner(
         'Lokaler Offline-First-Modus aktiv (Alle Änderungen sind sicher in IndexedDB gespeichert).'
@@ -1076,15 +1184,21 @@ const EXERCISE_PAGE_SIZE = 40;
               <button
                 type="button"
                 onClick={() => void handleManualCloudSync()}
-                className="inline-flex items-center gap-1 rounded bg-blue-950 px-2 py-0.5 text-[10px] font-semibold text-blue-300 hover:bg-blue-900"
-                title="Outbox synchronisieren"
+                className={getSyncBadgeClasses(syncIndicator.state)}
+                title={syncIndicator.tooltip}
               >
-                <CloudUpload className="h-3 w-3" />
-                {pendingSyncCount} Sync
+                {renderSyncStatusIcon(syncIndicator.state)}
+                <span>{syncIndicator.label}</span>
+                {syncIndicator.state === 'SYNCED' && autoSyncState.isRealtimeConnected && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             ) : (
               <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-400">
-                Demo / Lokal
+                {syncIndicator.label}
               </span>
             )}
           </div>
@@ -1218,6 +1332,19 @@ const EXERCISE_PAGE_SIZE = 40;
               >
                 <Bot className="h-3.5 w-3.5 text-purple-400" />
                 <span className="hidden sm:inline">KI-JSON Import</span>
+              </button>
+            )}
+
+            {isCloudSyncActive && (
+              <button
+                type="button"
+                onClick={() => void handleManualCloudSync()}
+                className={getTopbarSyncClasses(syncIndicator.state)}
+                title={syncIndicator.tooltip}
+              >
+                {renderSyncStatusIcon(syncIndicator.state)}
+                <span className="md:hidden">{syncIndicator.shortLabel}</span>
+                <span className="hidden md:inline">{syncIndicator.label}</span>
               </button>
             )}
 
