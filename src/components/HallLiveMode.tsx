@@ -12,6 +12,7 @@ import {
   Maximize2,
   MessageSquarePlus,
   Minus,
+  Moon,
   Package,
   Pause,
   Play,
@@ -42,6 +43,12 @@ import {
 import { TacticBoardPreview } from './TacticBoardPreview';
 import { FullScreenChalkboardModal } from './FullScreenChalkboardModal';
 import { hasExplicitTacticAnimation } from '../utils/tacticBoardUtils';
+import {
+  createScreenWakeLockController,
+  getWakeLockUiMeta,
+  type ScreenWakeLockController,
+  type WakeLockState
+} from '../utils/wakeLockUtils';
 
 interface HallLiveModeProps {
   activeTeam: Team;
@@ -285,29 +292,38 @@ export function HallLiveMode({
     }
   }, [activeTeam.id, canEditTeam]);
 
-  // Wake Lock status
-  const [wakeLockActive, setWakeLockActive] = useState(false);
-  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  // Wake Lock status & resilient lifecycle controller
+  const [wakeLockState, setWakeLockState] = useState<WakeLockState>({
+    status: 'inactive',
+    enabled: true
+  });
+  const wakeLockControllerRef = useRef<ScreenWakeLockController | null>(null);
 
-  // Request Screen Wake Lock on mount
   useEffect(() => {
-    async function requestWakeLock() {
-      try {
-        if ('wakeLock' in navigator && navigator.wakeLock) {
-          wakeLockRef.current = await navigator.wakeLock.request('screen');
-          setWakeLockActive(true);
-        }
-      } catch {
-        setWakeLockActive(false);
-      }
-    }
-    void requestWakeLock();
+    const controller = createScreenWakeLockController(setWakeLockState);
+    wakeLockControllerRef.current = controller;
+    controller.start();
     return () => {
-      if (wakeLockRef.current) {
-        void wakeLockRef.current.release();
+      controller.dispose();
+      if (wakeLockControllerRef.current === controller) {
+        wakeLockControllerRef.current = null;
       }
     };
   }, []);
+
+  const wakeLockMeta = getWakeLockUiMeta(wakeLockState);
+
+  function handleWakeLockToggle(): void {
+    const controller = wakeLockControllerRef.current;
+    if (!controller) return;
+    if (wakeLockState.status === 'active') {
+      void controller.setEnabled(false);
+    } else if (wakeLockState.status === 'paused') {
+      void controller.setEnabled(true);
+    } else if (wakeLockState.status === 'inactive') {
+      void controller.acquire();
+    }
+  }
 
   // Reset countdown timer whenever active block changes
   useEffect(() => {
@@ -501,10 +517,29 @@ export function HallLiveMode({
               ))}
             </select>
 
-            <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-300">
-              <Sun className="h-3.5 w-3.5" />
-              {wakeLockActive ? 'Display-WakeLock aktiv' : 'Hallen-Modus aktiv'}
-            </span>
+            <button
+              type="button"
+              onClick={handleWakeLockToggle}
+              disabled={!wakeLockMeta.clickable}
+              title={wakeLockMeta.title}
+              aria-pressed={wakeLockState.status === 'active'}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                wakeLockState.status === 'active'
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
+                  : wakeLockState.status === 'inactive'
+                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-900/50'
+                    : wakeLockState.status === 'paused'
+                      ? 'border-slate-700 bg-slate-800 text-slate-400 hover:bg-slate-700/70'
+                      : 'cursor-not-allowed border-slate-700 bg-slate-800/70 text-slate-400'
+              }`}
+            >
+              {wakeLockState.status === 'active' || wakeLockState.status === 'inactive' ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+              <span>{wakeLockMeta.label}</span>
+            </button>
           </div>
 
           {/* Quick Buttons: Material-Packliste, Meine Spur Filter & Training abschließen */}
