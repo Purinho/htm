@@ -1267,7 +1267,7 @@ const EXERCISE_PAGE_SIZE = 40;
       </aside>
 
       {/* Hauptinhalt */}
-      <div className="flex flex-1 flex-col pb-20 lg:pb-0">
+      <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-0">
         {/* Topbar */}
         <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 bg-slate-900/90 px-4 py-3 backdrop-blur-md lg:px-8">
           <div className="flex items-center gap-3">

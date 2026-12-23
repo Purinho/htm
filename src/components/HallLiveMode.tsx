@@ -500,14 +500,14 @@ export function HallLiveMode({
       {/* Top Hall Control Header (High Contrast & Large Touch Targets >= 48px) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             <select
               value={currentSession.id}
               onChange={(e) => {
                 setSelectedSessionId(e.target.value);
                 setActiveIndex(0);
               }}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-bold text-white"
+              className="min-h-[44px] w-full max-w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-bold text-white sm:w-auto"
             >
               {teamSessions.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -981,16 +981,16 @@ export function HallLiveMode({
           </div>
 
           {/* Interval Stopwatch & Prev/Next Block Step Controls (4 Cols) */}
-          <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4 lg:col-span-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+          <div className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4 lg:col-span-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
-                <Timer className="h-4 w-4 text-amber-400" />
+                <Timer className="h-4 w-4 shrink-0 text-amber-400" />
                 <span className="text-xs font-bold text-slate-300">Intervall-Stoppuhr:</span>
                 <span className="font-mono text-lg font-black text-amber-300">
                   {formatSeconds(stopwatchSeconds)}
                 </span>
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex shrink-0 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setStopwatchRunning((prev) => !prev)}
@@ -1011,14 +1011,14 @@ export function HallLiveMode({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={activeIndex <= 0}
                 onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-40"
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl bg-slate-800 px-2.5 py-2 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-40"
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ChevronLeft className="h-4 w-4 shrink-0" />
                 Vorherige
               </button>
               <button
@@ -1027,10 +1027,10 @@ export function HallLiveMode({
                 onClick={() =>
                   setActiveIndex((i) => Math.min(visibleBlocksWithPhase.length - 1, i + 1))
                 }
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-40"
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl bg-blue-600 px-2.5 py-2 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-40"
               >
-                Nächste Übung
-                <ChevronRight className="h-4 w-4" />
+                <span className="truncate">Nächste Übung</span>
+                <ChevronRight className="h-4 w-4 shrink-0" />
               </button>
             </div>
           </div>
@@ -1277,7 +1277,7 @@ export function HallLiveMode({
                       placeholder="Notiz für nächstes Training erfassen..."
                       value={liveNoteText}
                       onChange={(e) => setLiveNoteText(e.target.value)}
-                      className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                      className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
                     />
                   </div>
                   <button

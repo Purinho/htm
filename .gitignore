@@ -35,3 +35,7 @@ dev-dist
 
 # Test coverage
 coverage
+
+# Playwright E2E
+test-results/
+playwright-report/

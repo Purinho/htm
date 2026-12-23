@@ -375,15 +375,15 @@ export function MultiWeekPlanManager({
       {/* Top Header & Plan Selector */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400">
               <CalendarRange className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <span className="text-xs font-bold tracking-wider text-blue-400 uppercase">
                 Mesozyklus- & Mehrwochenplanung ({activeTeam.name})
               </span>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2">
+              <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-2">
                 {teamPlans.length > 0 ? (
                   <>
                     <select
@@ -393,7 +393,7 @@ export function MultiWeekPlanManager({
                         setConfirmDeletePlanId(null);
                         setDeleteLinkedSessions(false);
                       }}
-                      className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm font-bold text-white"
+                      className="w-full max-w-full min-w-0 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm font-bold text-white"
                     >
                       {teamPlans.map((p) => (
                         <option key={p.id} value={p.id}>
