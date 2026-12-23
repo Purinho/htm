@@ -426,6 +426,44 @@ function drawBoardFrameToCanvas(
       ctx.arc(0, 0, 19, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    } else if (node.type === 'EQUIPMENT_MAT') {
+      if (node.rotation) ctx.rotate((node.rotation * Math.PI) / 180);
+      ctx.fillStyle = '#0284c7';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-24, -14, 48, 28, 4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (node.type === 'EQUIPMENT_LADDER') {
+      if (node.rotation) ctx.rotate((node.rotation * Math.PI) / 180);
+      const ladderColor = node.color ?? '#facc15';
+      const rungs = [-30, -18, -6, 6, 18, 30];
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-42, -9.5);
+      ctx.lineTo(42, -9.5);
+      ctx.moveTo(-42, 9.5);
+      ctx.lineTo(42, 9.5);
+      for (const rx of rungs) {
+        ctx.moveTo(rx, -9.5);
+        ctx.lineTo(rx, 9.5);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = ladderColor;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-42, -9.5);
+      ctx.lineTo(42, -9.5);
+      ctx.moveTo(-42, 9.5);
+      ctx.lineTo(42, 9.5);
+      for (const rx of rungs) {
+        ctx.moveTo(rx, -9.5);
+        ctx.lineTo(rx, 9.5);
+      }
+      ctx.stroke();
     } else {
       ctx.fillStyle = '#f97316';
       ctx.beginPath();

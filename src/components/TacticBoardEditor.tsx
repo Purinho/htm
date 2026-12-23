@@ -71,6 +71,7 @@ type EditorTool =
   | 'STAMP_COACH'
   | 'STAMP_CONE'
   | 'STAMP_MAT'
+  | 'STAMP_LADDER'
   | 'STAMP_TARGET'
   | 'STAMP_ZONE_RECT'
   | 'STAMP_ZONE_ELLIPSE'
@@ -394,7 +395,12 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
   }
 
   function isRotatableNode(node: TacticNode): boolean {
-    return node.type === 'OFFENSE_PLAYER' || node.type === 'DEFENSE_PLAYER';
+    return (
+      node.type === 'OFFENSE_PLAYER' ||
+      node.type === 'DEFENSE_PLAYER' ||
+      node.type === 'EQUIPMENT_MAT' ||
+      node.type === 'EQUIPMENT_LADDER'
+    );
   }
 
   function getRotationHandleCoords(node: TacticNode): { hx: number; hy: number } {
@@ -657,7 +663,17 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
         id,
         type: 'EQUIPMENT_MAT',
         x: coords.x,
-        y: coords.y
+        y: coords.y,
+        rotation: 0
+      };
+    } else if (activeTool === 'STAMP_LADDER') {
+      newNode = {
+        id,
+        type: 'EQUIPMENT_LADDER',
+        x: coords.x,
+        y: coords.y,
+        color: '#facc15',
+        rotation: 0
       };
     } else if (activeTool === 'STAMP_TARGET') {
       newNode = {
@@ -1550,6 +1566,19 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
 
           <button
             type="button"
+            onClick={() => setActiveTool('STAMP_LADDER')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+              activeTool === 'STAMP_LADDER'
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-slate-800 text-amber-200 hover:bg-slate-700'
+            }`}
+            title="Koordinationsleiter platzieren"
+          >
+            ▤ Leiter
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTool('STAMP_ZONE_RECT')}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
               activeTool === 'STAMP_ZONE_RECT'
@@ -2150,19 +2179,110 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               );
             }
 
-            if (node.type === 'EQUIPMENT_MAT') {
-              return (
-                <g key={node.id} transform={`translate(${cx}, ${cy})`}>
-                  <rect
-                    x="-20"
-                    y="-12"
-                    width="40"
-                    height="24"
-                    rx="4"
-                    fill="#0284c7"
-                    stroke={isSelected ? '#facc15' : '#e0f2fe'}
-                    strokeWidth="2"
+            const showRotateHandle =
+              isSelected &&
+              isRotatableNode(node) &&
+              (activeTool === 'SELECT_MOVE' || activeTool === 'ROTATE');
+            const handleCoords = showRotateHandle ? getRotationHandleCoords(node) : null;
+
+            const renderRotateHandle = () =>
+              handleCoords ? (
+                <g className="cursor-grab">
+                  <line
+                    x1={cx}
+                    y1={cy}
+                    x2={handleCoords.hx}
+                    y2={handleCoords.hy}
+                    stroke="#38bdf8"
+                    strokeWidth="1.5"
+                    strokeDasharray="3 2"
                   />
+                  <circle
+                    cx={handleCoords.hx}
+                    cy={handleCoords.hy}
+                    r="6"
+                    fill="#0ea5e9"
+                    stroke="#ffffff"
+                    strokeWidth="1.5"
+                  />
+                </g>
+              ) : null;
+
+            if (node.type === 'EQUIPMENT_MAT') {
+              const rotation = node.rotation ?? 0;
+              return (
+                <g key={node.id} opacity={isHiddenInKeyframe ? 0.25 : 1}>
+                  <g transform={`translate(${cx}, ${cy}) rotate(${rotation})`}>
+                    {isSelected && (
+                      <rect
+                        x="-24"
+                        y="-16"
+                        width="48"
+                        height="32"
+                        rx="6"
+                        fill="none"
+                        stroke="#38bdf8"
+                        strokeWidth="2"
+                        strokeDasharray="4 3"
+                      />
+                    )}
+                    <rect
+                      x="-20"
+                      y="-12"
+                      width="40"
+                      height="24"
+                      rx="4"
+                      fill="#0284c7"
+                      stroke={isSelected ? '#facc15' : '#e0f2fe'}
+                      strokeWidth="2"
+                    />
+                  </g>
+                  {renderRotateHandle()}
+                </g>
+              );
+            }
+
+            if (node.type === 'EQUIPMENT_LADDER') {
+              const rotation = node.rotation ?? 0;
+              const ladderColor = node.color ?? '#facc15';
+              const rungs = [-26, -15.6, -5.2, 5.2, 15.6, 26];
+              return (
+                <g key={node.id} opacity={isHiddenInKeyframe ? 0.25 : 1}>
+                  <g transform={`translate(${cx}, ${cy}) rotate(${rotation})`}>
+                    {isSelected && (
+                      <rect
+                        x="-40"
+                        y="-13"
+                        width="80"
+                        height="26"
+                        rx="4"
+                        fill="none"
+                        stroke="#38bdf8"
+                        strokeWidth="2"
+                        strokeDasharray="4 3"
+                      />
+                    )}
+                    <rect
+                      x="-36"
+                      y="-9.5"
+                      width="72"
+                      height="19"
+                      rx="2"
+                      fill="rgba(15, 23, 42, 0.28)"
+                      stroke="none"
+                    />
+                    <line x1="-36" y1="-8.5" x2="36" y2="-8.5" stroke="#0f172a" strokeWidth="4" strokeLinecap="round" />
+                    <line x1="-36" y1="8.5" x2="36" y2="8.5" stroke="#0f172a" strokeWidth="4" strokeLinecap="round" />
+                    <line x1="-36" y1="-8.5" x2="36" y2="-8.5" stroke={ladderColor} strokeWidth="2.4" strokeLinecap="round" />
+                    <line x1="-36" y1="8.5" x2="36" y2="8.5" stroke={ladderColor} strokeWidth="2.4" strokeLinecap="round" />
+                    {rungs.map((rx) => (
+                      <g key={rx}>
+                        <line x1={rx} y1="-8.5" x2={rx} y2="8.5" stroke="#0f172a" strokeWidth="3.2" />
+                        <line x1={rx} y1="-8.5" x2={rx} y2="8.5" stroke={ladderColor} strokeWidth="1.8" />
+                      </g>
+                    ))}
+                  </g>
+                  {renderRotateHandle()}
                 </g>
               );
             }
@@ -2183,12 +2303,6 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
               );
             }
 
-            const showRotateHandle =
-              isSelected &&
-              isRotatableNode(node) &&
-              (activeTool === 'SELECT_MOVE' || activeTool === 'ROTATE');
-            const handleCoords = showRotateHandle ? getRotationHandleCoords(node) : null;
-
             return (
               <g key={node.id} opacity={isHiddenInKeyframe ? 0.25 : 1}>
                 <g transform={`translate(${cx}, ${cy})`}>
@@ -2198,27 +2312,7 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
                     ballCount={heldBallCountMap[node.id] ?? 0}
                   />
                 </g>
-                {handleCoords && (
-                  <g className="cursor-grab">
-                    <line
-                      x1={cx}
-                      y1={cy}
-                      x2={handleCoords.hx}
-                      y2={handleCoords.hy}
-                      stroke="#38bdf8"
-                      strokeWidth="1.5"
-                      strokeDasharray="3 2"
-                    />
-                    <circle
-                      cx={handleCoords.hx}
-                      cy={handleCoords.hy}
-                      r="6"
-                      fill="#0ea5e9"
-                      stroke="#ffffff"
-                      strokeWidth="1.5"
-                    />
-                  </g>
-                )}
+                {renderRotateHandle()}
               </g>
             );
           })}
@@ -2386,7 +2480,12 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
 
             {isRotatableNode(selectedNode) && (
               <div className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/30 px-2 py-0.5">
-                <span className="text-cyan-300">Blickrichtung:</span>
+                <span className="text-cyan-300">
+                  {selectedNode.type === 'EQUIPMENT_MAT' ||
+                  selectedNode.type === 'EQUIPMENT_LADDER'
+                    ? 'Ausrichtung:'
+                    : 'Blickrichtung:'}
+                </span>
                 <button
                   type="button"
                   onClick={() =>
@@ -2414,18 +2513,34 @@ export function TacticBoardEditor({ value, onChange }: TacticBoardEditorProps) {
                 >
                   ↻ 45°
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUpdateSelectedNode({
-                      rotation: (getDefaultNodeRotation(selectedNode) + 180) % 360
-                    })
-                  }
-                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
-                  title="Um 180° wenden"
-                >
-                  180°
-                </button>
+                {selectedNode.type === 'EQUIPMENT_MAT' ||
+                selectedNode.type === 'EQUIPMENT_LADDER' ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateSelectedNode({
+                        rotation: (getDefaultNodeRotation(selectedNode) + 90) % 360
+                      })
+                    }
+                    className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                    title="Um 90° drehen"
+                  >
+                    ↻ 90°
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdateSelectedNode({
+                        rotation: (getDefaultNodeRotation(selectedNode) + 180) % 360
+                      })
+                    }
+                    className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                    title="Um 180° wenden"
+                  >
+                    180°
+                  </button>
+                )}
               </div>
             )}
 

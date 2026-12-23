@@ -90,6 +90,7 @@ export type TacticNodeType =
   | 'COACH_FEEDER'
   | 'EQUIPMENT_CONE'
   | 'EQUIPMENT_MAT'
+  | 'EQUIPMENT_LADDER'
   | 'EQUIPMENT_GOAL_TARGET'
   | 'WAYPOINT';
 

@@ -437,17 +437,52 @@ export function TacticBoardPreview({
 
           if (node.type === 'EQUIPMENT_MAT') {
             return (
-              <rect
+              <g
                 key={node.id}
-                x={cx - 16}
-                y={cy - 10}
-                width="32"
-                height="20"
-                rx="3"
-                fill="#0284c7"
-                stroke="#e0f2fe"
-                strokeWidth="1.5"
-              />
+                transform={`translate(${cx}, ${cy}) rotate(${node.rotation ?? 0})`}
+              >
+                <rect
+                  x={-16}
+                  y={-10}
+                  width="32"
+                  height="20"
+                  rx="3"
+                  fill="#0284c7"
+                  stroke="#e0f2fe"
+                  strokeWidth="1.5"
+                />
+              </g>
+            );
+          }
+
+          if (node.type === 'EQUIPMENT_LADDER') {
+            const ladderColor = node.color ?? '#facc15';
+            const rungs = [-20, -12, -4, 4, 12, 20];
+            return (
+              <g
+                key={node.id}
+                transform={`translate(${cx}, ${cy}) rotate(${node.rotation ?? 0})`}
+              >
+                <rect
+                  x={-28}
+                  y={-7.5}
+                  width="56"
+                  height="15"
+                  rx="1.5"
+                  fill="rgba(15, 23, 42, 0.25)"
+                  stroke="none"
+                />
+                <line x1={-28} y1={-6.5} x2={28} y2={-6.5} stroke="#0f172a" strokeWidth="3.5" strokeLinecap="round" />
+                <line x1={-28} y1={6.5} x2={28} y2={6.5} stroke="#0f172a" strokeWidth="3.5" strokeLinecap="round" />
+                <line x1={-28} y1={-6.5} x2={28} y2={-6.5} stroke={ladderColor} strokeWidth="2" strokeLinecap="round" />
+                <line x1={-28} y1={6.5} x2={28} y2={6.5} stroke={ladderColor} strokeWidth="2" strokeLinecap="round" />
+                {rungs.map((rx) => (
+                  <g key={rx}>
+                    <line x1={rx} y1={-6.5} x2={rx} y2={6.5} stroke="#0f172a" strokeWidth="2.8" />
+                    <line x1={rx} y1={-6.5} x2={rx} y2={6.5} stroke={ladderColor} strokeWidth="1.6" />
+                  </g>
+                ))}
+              </g>
             );
           }
 
